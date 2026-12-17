@@ -1,64 +1,186 @@
-# DCT-DES — Digital Twin Simulator (C++)
+# DCT-DES | Digital Twin Simulator in C++
 
-DCT-DES is a C++20 digital twin simulator for casualty transportation and discrete-event evacuation, ported from the Python Digital Twin Simulator. All map parsing, projection, road routing, dispatch optimization, event simulation, and survival scoring run natively in C++. The frontend is local HTML/CSS/JavaScript, not a Qt desktop application. The local browser interface loads maps, places casualty collection points (CCPs) and hospitals, highlights ambulance routes, and compares dispatch methods. The browser frontend uses a local HTTP server; no cloud service or Python runtime is required.
+A C++20 research simulator for **Dynamic Casualty Transportation (DCT)** and **Discrete-Event Simulation (DES)** of ambulance evacuation. The application models casualty demand, hospital capacity, ambulance availability, road-network travel, and patient survival probability.
+
+The entire simulation engine runs in native C++. A lightweight browser interface communicates with the executable over a local HTTP server. **No Python runtime or cloud service is required.**
+
+## Features
+
+- **Map import:** GeoJSON, OpenStreetMap XML (`.xml` / `.osm`), synthetic road demo, and the Thessaloniki paper example.
+- **Scenario editor:** place casualty collection points (CCPs) and hospitals, configure immediate/delayed casualty counts, ambulance fleets, bed capacities, survival severity, and simulation horizon.
+- **Road-network routing:** shortest paths along connected road segments; geographic map scale and travel-time calculation.
+- **Static optimization:** five dispatch methods, ambulance-trip schedules, method comparisons, survival CDFs, and CSV export.
+- **Dynamic evacuation:** interactive playback, timeline, ambulance breakdowns, road closures, newly discovered casualties, and event-triggered reoptimization.
+- **Dynamic survival comparison:** empirical CDFs for Greedy Survival and Advanced DCT under the same incident schedule.
+- **Project management:** save and load `.dts` files, including road maps, locations, scenario settings, and static results.
 
 ## Build and run
 
-Install a C++20 compiler, CMake 3.22 or later, Expat (XML parser), and [HiGHS](https://github.com/ERGO-Code/HiGHS) with its CMake package. The source bundle contains the pinned cpp-httplib and picojson headers in `deps/`; if they are absent, the first configure downloads them. To use local copies, set `HTTPLIB_INCLUDE_DIR` and `PICOJSON_INCLUDE_DIR` to their header directories.
+### Prerequisites
 
-```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+- C++20 compiler (Visual Studio 2022, GCC, or Clang)
+- CMake 3.22+
+- [HiGHS](https://github.com/ERGO-Code/HiGHS) MILP solver
+- [Expat](https://github.com/libexpat/libexpat) XML parser
+
+Pinned cpp-httplib and picojson headers are included in `deps/`. HiGHS and Expat must be installed separately.
+
+### Windows (Visual Studio + vcpkg)
+
+With Visual Studio, CMake, and vcpkg installed, run the following in PowerShell. Replace the example vcpkg path with your installation location:
+
+```powershell
+git clone https://github.com/dungnvutk/DCT-DES.git
+cd DCT-DES
+
+vcpkg install highs:x64-windows expat:x64-windows
+
+cmake -S . -B build -A x64 "-DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake"
 cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
+
+.\build\Release\digital_twin.exe --serve web
 ```
 
-On Windows with Visual Studio and vcpkg, install HiGHS with `vcpkg install highs:x64-windows expat:x64-windows`. Configure with `-DCMAKE_TOOLCHAIN_FILE=C:/path/to/vcpkg/scripts/buildsystems/vcpkg.cmake -A x64`. If you installed HiGHS separately, set `highs_DIR` to the directory containing its package config.
+### Linux / macOS
 
-Start the program from the repository root. Then open [http://127.0.0.1:8080](http://127.0.0.1:8080) in your browser.
+Install a C++ compiler, CMake, HiGHS and Expat (with discoverable CMake package configurations), then run:
 
-```sh
+```bash
+git clone https://github.com/dungnvutk/DCT-DES.git
+cd DCT-DES
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+ctest --test-dir build --output-on-failure
+
 ./build/digital_twin --serve web
 ```
 
-For the Visual Studio generator, use `.\build\Release\digital_twin.exe --serve web` in PowerShell. Append a port number to use another port. The server listens on the local computer only. Maps and simulations stay on that computer. Python is unnecessary at build time and runtime.
+If HiGHS cannot be found, supply its installation package path with `-Dhighs_DIR=...` when configuring CMake.
 
-## Simulate a scenario
+Open **http://127.0.0.1:8080** in your browser after starting the executable. The server listens on the local computer only. Press Ctrl+C in the terminal to stop it. An optional port number may be supplied after the web directory.
 
-1. Choose **Road demo** to try a small synthetic network, **Thessaloniki example** for the paper’s Scenario 2 (high severity), or **Open map** to load local WGS 84 GeoJSON or OSM XML. XML exports may contain referenced nodes or inline way coordinates (`out geom;`); only drivable tagged ways become roads. Arbitrary XML and OSM relations are not supported. For a mixed map, tag roads with `layer: "road"` or supported OSM `highway` values. Untagged lines are used when the file has no explicitly tagged roads.
-2. Add CCPs with immediate and delayed counts and hospitals with ambulance counts and bed capacities. Place each marker within 250 m of a road.
-3. Choose the survival curve and pickup horizon (1–1440 minutes) and run **DCT**, **Immediate-first**, **Reinforcement Learning**, **Earliest Arrival**, or **Greedy Survival**. Use **Compare all** for charts of expected survivors, transported patients, cumulative arrivals, runtime, and the survival CDF (untransported patients = 0%), plus a comparison CSV. Select a method and then a trip to highlight its route.
-4. **Save project** downloads an editable dated `.dts` filename. The project stores the map, sites, curve, and results. **Open project** reopens it without requiring the GeoJSON source.
+## Simulator workflow
 
-The shortest path uses the actual road segments, with a constant 35 km/h speed in both directions. The distance includes access from the markers to their nearest road segments. Shared vertices and line endpoints that touch other segments form junctions. Road gaps and non-noded crossings stay disconnected. One-way restrictions, traffic, and speed limits are outside this model.
+1. Select **Open map** and load a GeoJSON or OSM XML map, or choose one of the examples.
+2. Select **Add CCP**, click a location, and enter immediate and delayed casualty counts.
+3. Select **Add hospital**, click a location, and enter the ambulance count and hospital capacity.
+4. Set the survival severity and simulation horizon (1–1440 minutes; default 240).
+5. Choose a static dispatch method and click **Run simulation**, or click **Compare all** to evaluate every static method.
+6. Click **Dynamic** to simulate disruptions and changing patient demand on an imported road network.
+7. Save the configured scenario as a `.dts` project.
 
-The app can import a Python version 3 `.dts` project with embedded road geometry. It rebuilds the road view from those lines and lets you rerun using the saved sites and counts. For road projects the Python background raster and old result are not restored; projected road geometry is retained. Earlier Python version 1 paper example projects can be opened using the bundled image. Version 2 image-only imported maps need their original GeoJSON or XML. Both C++ and Python use the same survival curves and dispatch rules, but the RL random sequences and ties between optimal schedules can differ.
+### Static dispatch methods
 
-## Command line and verification
+| Method | Description |
+|---|---|
+| DCT | Time-expanded mixed-integer optimization of expected survivors. |
+| Immediate-first | Paper benchmark prioritizing immediate casualties. |
+| Reinforcement Learning | Scenario-trained policy (200 training episodes). |
+| Earliest Arrival | Greedy selection based on earliest predicted hospital arrival. |
+| Greedy Survival | Greedy selection based on predicted survival probability. |
 
-```sh
-./build/digital_twin --map input.geojson
-./build/digital_twin --map input.osm
-./build/digital_twin --run scenario.dts
-./build/digital_twin --verify-paper
-./build/digital_twin --dynamic scenario.json
-```
+The static comparison includes expected survivors, transported patients, cumulative arrivals, runtime, empirical survival CDFs, and downloadable comparison CSV. Selecting a trip highlights its route.
 
-The first command emits the normalized map as JSON. The second runs the method saved in a native C++ project, where `"method": "All"` selects all five. The third checks DCT and Immediate-first against all six cases in Table 4, including a 40-patient schedule and a reported optimal solve for each. The paper benchmark uses the published travel-time matrices. The interactive demo uses synthetic road geometry.
-
-The DCT and Immediate-first implementation follows the time-expanded integer flow model from [Kilanitis et al.](https://doi.org/10.1007/s13753-026-00725-x). The C++ port uses the HiGHS C API inside the native executable. The RL policy trains for 200 episodes on the loaded scenario before evaluation on that scenario.
-
+The static horizon limits **pickup time**, so hospital arrival may occur afterward.
 
 ## Dynamic evacuation
 
-Open a routable map and configure the CCPs and hospitals, select the horizon, then click **Dynamic**. The default policy is **Greedy Survival**; choose **Advanced DCT** for event-triggered rolling-horizon integer optimization with arbitrary vehicle positions and onboard-patient handling.
+The Dynamic window simulates individual ambulances and patients under scheduled incidents.
 
-- **Play/Pause**, **Step**, **Reset**, and the timeline display the replay of the selected policy, including ambulance IDs, failures and closures.
-- Schedule failures, road closures and discovered patients with an absolute minute and a one-based ID. Click a road to select a segment. Repairs/reopening are scheduled automatically. Injury time is absolute and must be no later than discovery.
-- Click **Survival CDF** to independently run both policies to the observation horizon with the same incidents. All discovered patients enter the cohort. Survival is computed from admission time minus injury time; unadmitted patients contribute zero. Fallbacks from Advanced DCT to greedy are shown explicitly.
-- The rolling solver constructs source and hospital-time flow arcs in C++ and uses HiGHS (five-second solve limit per replan). It rounds travel legs to minutes; greedy uses continuous travel times. The native engine executes the schedule and rebuilds routes after disruptions. There is no advance knowledge of future incidents.
+| Policy | Description |
+|---|---|
+| **Greedy Survival** (default) | Reactive dispatch using predicted patient survival and current road access. |
+| **Advanced DCT** | Event-triggered rolling-horizon MILP that reoptimizes the remaining evacuation plan, including ambulance positions and onboard patients. |
 
-The playback is precomputed before animation, and adding an incident invalidates the prior replay. Dynamic incidents are session-local. The browser UI is not identical to the Python Tkinter layout; the paper image is a static example, and the dynamic window requires real roads. For the paper map, matching markers use the published travel times and others use straight-line estimates. The figure is Figure 2 from Kilanitis et al. (2026), [original figure](https://link.springer.com/article/10.1007/s13753-026-00725-x/figures/2), CC BY 4.0.
+### Controls and incidents
 
-## Verification and scope
+Use **Play/Pause**, **Step**, **Reset**, or the timeline slider to inspect the selected policy's replay. Add incidents before running or pause and add an incident at a valid future simulation minute.
 
-The C++ regression suite includes routing, XML import (node references, inline coordinates, invalid references), five static dispatch policies, rolling and greedy dynamic policies, discoveries, breakdowns, road closures, observation horizon, playback/comparison parity, and CDF input probabilities. The six original paper benchmark cases are checked separately. C++ RL random streams and optimizer ties may differ from Python. This remains a research prototype rather than an operationally validated clinical dispatch system.
+| Incident | Required information |
+|---|---|
+| Ambulance failure | Start minute, ambulance ID, repair duration. |
+| Road closure | Start minute, segment ID, closure duration. Select a road on the map to populate its ID. |
+| Discover patients | Discovery minute, CCP ID, immediate and delayed counts, injury time. |
+
+Incident IDs are one-based. Times are absolute simulation minutes. Repair and reopening are scheduled automatically. A patient's injury time must not be later than discovery.
+
+Advanced DCT reoptimizes at relevant disruptions and uses a five-second MILP solve limit per replan. Feasible incumbents are accepted; solver failure can trigger a reported greedy fallback. Greedy Survival uses continuous travel times, while Advanced DCT rounds each planned travel leg to whole minutes.
+
+### Survival CDF
+
+Click **Survival CDF** to compare both dynamic policies from minute zero to the same observation horizon, using identical initial inputs and scheduled incidents.
+
+- **Horizontal axis:** survival probability at hospital arrival.
+- **Vertical axis:** cumulative percentage of all patients.
+- Initial and subsequently discovered patients are included.
+- Patients not admitted by the horizon contribute a survival probability of zero.
+- Survival for admitted patients is calculated using actual arrival time minus injury time.
+- Curves shifted toward higher probabilities generally indicate better outcomes.
+
+Unlike the static pickup horizon, the dynamic horizon limits observed **hospital admissions**. Scheduled incidents are session-local. Playback is precomputed; changing the incident schedule invalidates the prior replay.
+
+## Map formats and routing
+
+| Format | Support |
+|---|---|
+| GeoJSON | WGS 84 points, lines, polygons, and collections. Roads are identified by supported OSM `highway` or road-layer tags. Untagged lines are accepted when there are no explicitly tagged roads. |
+| OSM XML | Referenced nodes/ways and Overpass inline coordinates (`out geom;`). Only drivable tagged ways become roads. Arbitrary XML and OSM relation-only geometry are not supported. |
+| Thessaloniki example | Published travel times for matching CCP/hospital coordinates; straight-line estimates for other marker pairs. Static simulation only. |
+
+Routing uses bidirectional shortest paths at a constant 35 km/h, including access between markers and nearby road segments. Place CCPs and hospitals within 250 m of a routable road. Non-noded crossings and gaps remain disconnected. Traffic, one-way restrictions, and posted speed limits are not modeled.
+
+The application can open earlier Python version 3 `.dts` road projects and version 1 paper examples. It reconstructs the road view and scenario but does not restore Python raster layers or old results. Version 2 image-only imported maps require reimporting their original geographic file.
+
+## Source structure
+
+| Path | Purpose |
+|---|---|
+| `src/main.cpp` | Local HTTP server, command-line entry point, and API endpoints. |
+| `src/engine.hpp` | Shared types, interface, and simulation constants. |
+| `src/map.cpp` | GeoJSON import, projection, and shortest-path routing. |
+| `src/osm_xml.cpp` | OpenStreetMap XML import. |
+| `src/scenario.cpp` | Scenario validation and static simulation workflow. |
+| `src/dispatch.cpp` | Static dispatch methods, HiGHS optimization, and paper benchmark verification. |
+| `src/dynamic.cpp` | Event-driven engine, disruptions, rolling MILP, playback, and patient survival results. |
+| `web/` | Local interactive interface, charts, example maps, and project controls. |
+| `test/` | Native C++ regression tests. |
+| `deps/` | Pinned header-only dependencies. |
+| `CMakeLists.txt` | Build and test configuration. |
+
+## Command-line examples
+
+```bash
+./build/digital_twin --map input.geojson
+./build/digital_twin --map input.osm
+./build/digital_twin --run scenario.dts
+./build/digital_twin --dynamic scenario.json
+./build/digital_twin --verify-paper
+```
+
+The map commands emit normalized JSON geometry. The static run accepts native C++ projects with `"method": "All"` to evaluate all five methods. Dynamic inputs use the scenario fields plus `"policy"` (Greedy Survival, Advanced DCT, or All) and an optional `"events"` array. See [test/dynamic.cpp](test/dynamic.cpp) for an executable sample with incidents.
+
+## Research verification
+
+The C++ port reproduced the six DCT and Immediate-first benchmark cases from Table 4 of the reference study:
+
+| Scenario | Severity | DCT | Immediate-first |
+|---|---|---:|---:|
+| 1 | High | 6.31 | 3.96 |
+| 1 | Moderate | 18.75 | 18.74 |
+| 1 | Low | 29.61 | 29.61 |
+| 2 | High | 4.22 | 1.03 |
+| 2 | Moderate | 15.43 | 13.55 |
+| 2 | Low | 26.88 | 26.88 |
+
+Values are modeled expected survivors. The verifier uses published travel-time matrices, checks 40 transported patients per benchmark, and requires an optimal reported solution.
+
+The native routing and dynamic regression suites passed, including XML import, all five static methods, both dynamic methods, closures, failures, discoveries, horizon boundaries, and consistency between playback and survival comparison. The port was compiled and tested using GCC, HiGHS and Expat; the local HTTP endpoints were smoke-tested. The full interactive browser workflow and Windows/macOS builds have not been independently tested.
+
+## Reference and limitations
+
+Kilanitis et al. (2026), [Optimal Transportation of Casualties to Hospitals after Multi-Disaster Mass Casualty Incidents](https://doi.org/10.1007/s13753-026-00725-x).
+
+The bundled Thessaloniki image is [Figure 2](https://link.springer.com/article/10.1007/s13753-026-00725-x/figures/2), distributed under CC BY 4.0.
+
+This is a **research prototype**, not a validated operational medical dispatch system. Results depend on assumed survival functions, available map geometry, travel speed, hospital capacity, and the configured horizon. RL random sequences and optimal-solver tie-breaking may differ across platforms or from the original Python implementation.
