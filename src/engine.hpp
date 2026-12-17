@@ -1,0 +1,69 @@
+#pragma once
+
+#include <array>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include <picojson.h>
+
+namespace dts {
+using Json = picojson::value;
+using Object = picojson::object;
+using Array = picojson::array;
+using Point = std::array<double, 2>;
+using Line = std::vector<Point>;
+inline constexpr double Speed = 35.0;
+inline constexpr double AccessKm = 0.25;
+inline constexpr int Horizon = 240;
+inline constexpr double Width = 1715;
+inline constexpr double Height = 810;
+inline constexpr std::array<const char*, 5> Methods{
+    "DCT", "Immediate-first", "Reinforcement Learning", "Earliest Arrival", "Greedy Survival"
+};
+
+struct Route {
+    double km;
+    Line points;
+};
+using RouteMatrix = std::vector<std::vector<std::optional<Route>>>;
+
+struct Inputs {
+    std::vector<std::vector<int>> travel; // Zero denotes an unreachable pair.
+    std::vector<std::array<int, 2>> demand;
+    std::vector<int> beds, fleet;
+    int curve;
+    int horizon = Horizon;
+};
+struct Trip {
+    int ambulance, site, triage, hospital, pickup, arrival;
+};
+struct Result {
+    std::vector<Trip> trips;
+    double score = 0;
+    double seconds = 0;
+    std::string status;
+};
+
+Json parse(const std::string& bytes);
+Json readJson(const std::string& path);
+const Json& required(const Json& value, std::string_view key);
+const Array& array(const Json& value);
+double number(const Json& value, double min, double max);
+int integer(const Json& value, int min, int max);
+std::string string(const Json& value);
+Point point(const Json& value, double maxX, double maxY);
+Json importMap(const Json& geojson);
+Json importOsmXml(const std::string& xml);
+Json runDynamic(const Json& scenario);
+RouteMatrix roadRoutes(const std::vector<Line>& roads, double scale,
+                       const std::vector<Point>& hospitals, const std::vector<Point>& sites);
+int minutes(double distance);
+double survival(int curve, int triage, double arrival);
+Result dispatch(const Inputs& inputs, int method);
+Result optimize(const Inputs& inputs, bool immediateFirst);
+Json runScenario(const Json& scenario);
+void verifyPaper();
+}
+

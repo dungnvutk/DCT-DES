@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DTS-cpp</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header>
+    <h1>Digital Twin Simulator <span>C++</span></h1>
+    <nav aria-label="Project">
+      <button id="openMap">Open map (GeoJSON / XML)</button><input id="mapFile" type="file" accept=".geojson,.json,.xml,.osm" hidden>
+      <button id="demo">Road demo</button><button id="paperDemo">Thessaloniki example</button>
+      <button id="openProject">Open project</button><input id="projectFile" type="file" accept=".dts,.json" hidden>
+      <button id="save" disabled>Save project</button>
+    </nav>
+  </header>
+  <main>
+    <section id="workspace">
+      <div class="panel">
+        <div class="map-heading"><h2 id="mapName">Map</h2><div class="toolbar">
+          <button id="ccp" disabled>Add CCP</button><button id="hospital" disabled>Add hospital</button>
+        </div></div>
+        <svg id="map" viewBox="0 0 1715 810" aria-label="Scenario map"></svg>
+        <p id="routeInfo">Open a GeoJSON file or try the road demo.</p>
+      </div>
+      <aside class="panel">
+        <h2>Scenario</h2>
+        <label>Survival curve
+          <select id="curve"><option value="1">High severity</option><option value="2">Moderate severity</option><option value="3">Low severity</option></select>
+        </label>
+        <ul id="locations"></ul>
+        <label>Simulation horizon (min)<input id="horizon" type="number" min="1" max="1440" value="240"></label>
+        <label>Dispatch method
+          <select id="method"><option>DCT</option><option>Immediate-first</option><option>Reinforcement Learning</option><option>Earliest Arrival</option><option>Greedy Survival</option></select>
+        </label>
+        <div class="toolbar"><button id="run" class="primary" disabled>Run simulation</button><button id="analysis" disabled>Compare all</button><button id="dynamic" disabled>Dynamic</button></div>
+        <p id="status" role="status"></p>
+      </aside>
+    </section>
+    <section id="results" class="panel" hidden>
+      <div class="map-heading"><h2>Results</h2><button id="csv">Export comparison CSV</button></div>
+      <div class="scroll"><table id="metrics"><thead><tr><th>Method</th><th>Expected survivors</th><th>Transported</th><th>Last arrival (min)</th><th>Runtime (s)</th><th>Status</th></tr></thead><tbody></tbody></table></div>
+      <div id="comparison" hidden></div><div id="staticCdf"></div>
+      <div class="scroll trips"><table id="trips"><thead><tr><th>Ambulance</th><th>CCP</th><th>Priority</th><th>Hospital</th><th>Pickup (min)</th><th>Arrival (min)</th><th>Survival</th></tr></thead><tbody></tbody></table></div>
+    </section>
+  </main>
+  <dialog id="dynamicDialog" class="dynamic-dialog">
+    <div class="map-heading"><h2>Dynamic evacuation</h2><button id="closeDynamic">Close</button></div>
+    <svg id="dynamicMap" viewBox="0 0 1715 810" aria-label="Dynamic map"></svg>
+    <div class="toolbar">
+      <button id="playDynamic">Play</button><button id="stepDynamic">Step</button><button id="resetDynamic">Reset</button>
+      <label>Policy <select id="dynamicPolicy"><option>Greedy Survival</option><option>Advanced DCT</option></select></label>
+      <button id="dynamicCdfButton">Survival CDF</button>
+    </div>
+    <label>Minute <span id="dynamicMinute">0</span><input id="timeline" type="range" min="0" max="240" value="0"></label>
+    <p id="dynamicStatus" role="status"></p>
+    <form id="incidentForm" class="toolbar incident-controls">
+      <label>Incident<select id="incidentKind"><option value="failure">Ambulance failure</option><option value="close">Road closure</option><option value="discover">Discover patients</option></select></label>
+      <label>Minute<input id="incidentTime" type="number" min="0" value="25" required></label>
+      <label>ID<input id="incidentId" type="number" min="1" value="1" required></label>
+      <label>Duration<input id="incidentDuration" type="number" min="1" value="20"></label>
+      <label>Immediate<input id="incidentImmediate" type="number" min="0" value="5"></label>
+      <label>Delayed<input id="incidentDelayed" type="number" min="0" value="3"></label>
+      <label>Injury time<input id="incidentInjury" type="number" min="0" value="0"></label>
+      <button type="submit">Add incident</button>
+    </form>
+    <p class="note">Click a road to select its segment ID. Incidents use absolute minutes.</p>
+    <pre id="dynamicLog"></pre><div id="dynamicCdf"></div>
+  </dialog>
+  <dialog id="locationDialog"><form id="locationForm">
+    <h2 id="locationTitle"></h2>
+    <label><span id="firstLabel"></span><input type="number" min="0" max="1000" required id="firstCount"></label>
+    <label><span id="secondLabel"></span><input type="number" min="0" max="1000" required id="secondCount"></label>
+    <div class="toolbar"><button id="cancelLocation" type="button">Cancel</button><button class="primary" type="submit">Save location</button></div>
+  </form></dialog>
+</body>
+</html>
+

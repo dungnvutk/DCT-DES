@@ -1,0 +1,74 @@
+#include "engine.hpp"
+
+#include <cmath>
+#include <iostream>
+#include <stdexcept>
+
+using namespace dts;
+
+namespace {
+void check(bool condition,const char* detail) {
+    if (!condition) throw std::runtime_error(detail);
+}
+
+void routeTests() {
+    const auto bent=roadRoutes({{{0,0},{0,400},{400,400}}},0.01,{{399,399}},{{1,0}});
+    check(bent[0][0].has_value(),"Expected a route around the bend");
+    check(std::abs(bent[0][0]->km-8.01)<1e-8,"Road distance dropped the bend");
+    check(bent[0][0]->points.size()==5,"The road path lost its geometry");
+    const auto junction=roadRoutes({{{0,0},{100,0}},{{25,0},{25,100}},{{75,-100},{75,100}}},
+                                   0.01,{{100,0}},{{25,100},{75,100},{130,0}});
+    check(junction[0][0].has_value(),"Endpoint T junction did not connect");
+    check(!junction[0][1] && !junction[0][2],"Crossing or out-of-range marker was reachable");
+    const auto same=roadRoutes({{{0,0},{100,0}}},0.01,{{55,0}},{{45,0}});
+    check(std::abs(same[0][0]->km-0.1)<1e-8,"Two markers on one road took an unnecessary detour");
+    const auto empty=roadRoutes({},0.01,{{55,0}},{{45,0}});
+    check(!empty[0][0],"An empty network produced a route");
+}
+
+void scenarioTest() {
+    const auto map=importMap(parse(R"({"type":"FeatureCollection","features":[
+      {"type":"Feature","properties":{"layer":"road"},"geometry":{"type":"LineString","coordinates":[[0,0],[0,0.03],[0.03,0.03]]}},
+      {"type":"Feature","properties":{"layer":"road"},"geometry":{"type":"LineString","coordinates":[[0.05,0],[0.06,0]]}},
+      {"type":"Feature","properties":{"waterway":"river"},"geometry":{"type":"LineString","coordinates":[[0,0],[0.03,0.03]]}}
+    ]})"));
+    const auto& roads=array(required(map,"roads"));
+    check(roads.size()==2,"Waterway was included in the routing data");
+    const auto task=Json(Object{
+        {"map",map},{"curve",Json(1.0)},{"method",Json(std::string("All"))},
+        {"ccps",Json(Array{
+            Json(Object{{"position",array(roads[0]).front()},{"immediate",Json(1.0)},{"delayed",Json(1.0)}}),
+            Json(Object{{"position",array(roads[1]).front()},{"immediate",Json(1.0)},{"delayed",Json(0.0)}})
+        })},
+        {"hospitals",Json(Array{
+            Json(Object{{"position",array(roads[0]).back()},{"ambulances",Json(1.0)},{"capacity",Json(3.0)}})
+        })}
+    });
+    const auto result=runScenario(parse(task.serialize()));
+    check(required(result,"unreachable").get<double>()==1,"Unreachable pair was not reported");
+    check(required(result,"errors").get<Object>().empty(),"A method failed");
+    const auto& results=required(result,"results");
+    for (const auto* method : Methods) {
+        const auto& trips=array(required(required(results,method),"trips"));
+        check(trips.size()==2,"A method wrongly served the unreachable site");
+        for (const auto& trip : trips) check(array(trip)[1].get<double>()==0,"Dispatched to an unreachable site");
+    }
+}
+
+}
+
+int main() {
+    try {
+        routeTests();
+        scenarioTest();
+        bool rejected=false;
+        try { parse("{\"broken\":"); }
+        catch (const std::runtime_error&) { rejected=true; }
+        check(rejected,"Malformed JSON was accepted");
+        std::cout<<"Routing, GeoJSON, and all five dispatch methods passed.\n";
+    } catch (const std::exception& error) {
+        std::cerr<<error.what()<<'\n';
+        return 1;
+    }
+}
+
