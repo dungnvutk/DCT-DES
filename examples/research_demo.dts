@@ -1,0 +1,304 @@
+{
+  "format": "digital-twin-cpp",
+  "version": 1,
+  "name": "Synthetic Research Demo",
+  "map": {
+    "scale": 0.015,
+    "roads": [
+      [
+        [
+          150,
+          200
+        ],
+        [
+          600,
+          200
+        ],
+        [
+          1050,
+          200
+        ],
+        [
+          1500,
+          200
+        ]
+      ],
+      [
+        [
+          150,
+          600
+        ],
+        [
+          600,
+          600
+        ],
+        [
+          1050,
+          600
+        ],
+        [
+          1500,
+          600
+        ]
+      ],
+      [
+        [
+          150,
+          200
+        ],
+        [
+          150,
+          600
+        ]
+      ],
+      [
+        [
+          600,
+          200
+        ],
+        [
+          600,
+          600
+        ]
+      ],
+      [
+        [
+          1050,
+          200
+        ],
+        [
+          1050,
+          600
+        ]
+      ],
+      [
+        [
+          1500,
+          200
+        ],
+        [
+          1500,
+          600
+        ]
+      ]
+    ],
+    "road_types": [
+      "primary",
+      "secondary",
+      "residential",
+      "residential",
+      "track",
+      "residential"
+    ],
+    "drawings": [
+      {
+        "kind": "LineString",
+        "layer": "road",
+        "paths": [
+          [
+            [
+              150,
+              200
+            ],
+            [
+              600,
+              200
+            ],
+            [
+              1050,
+              200
+            ],
+            [
+              1500,
+              200
+            ]
+          ]
+        ]
+      },
+      {
+        "kind": "LineString",
+        "layer": "road",
+        "paths": [
+          [
+            [
+              150,
+              600
+            ],
+            [
+              600,
+              600
+            ],
+            [
+              1050,
+              600
+            ],
+            [
+              1500,
+              600
+            ]
+          ]
+        ]
+      },
+      {
+        "kind": "LineString",
+        "layer": "road",
+        "paths": [
+          [
+            [
+              150,
+              200
+            ],
+            [
+              150,
+              600
+            ]
+          ]
+        ]
+      },
+      {
+        "kind": "LineString",
+        "layer": "road",
+        "paths": [
+          [
+            [
+              600,
+              200
+            ],
+            [
+              600,
+              600
+            ]
+          ]
+        ]
+      },
+      {
+        "kind": "LineString",
+        "layer": "road",
+        "paths": [
+          [
+            [
+              1050,
+              200
+            ],
+            [
+              1050,
+              600
+            ]
+          ]
+        ]
+      },
+      {
+        "kind": "LineString",
+        "layer": "road",
+        "paths": [
+          [
+            [
+              1500,
+              200
+            ],
+            [
+              1500,
+              600
+            ]
+          ]
+        ]
+      }
+    ]
+  },
+  "curve": 2,
+  "horizon": 180,
+  "ambulance_capacity": 2,
+  "method": "DCT",
+  "research_policy": "Greedy Survival",
+  "ccps": [
+    {
+      "position": [
+        600,
+        200
+      ],
+      "immediate": 7,
+      "delayed": 8
+    },
+    {
+      "position": [
+        1050,
+        600
+      ],
+      "immediate": 5,
+      "delayed": 7
+    }
+  ],
+  "hospitals": [
+    {
+      "position": [
+        150,
+        600
+      ],
+      "ambulances": 2,
+      "capacity": 5,
+      "medical_teams": 3,
+      "operating_rooms": 2
+    },
+    {
+      "position": [
+        1500,
+        200
+      ],
+      "ambulances": 2,
+      "capacity": 6,
+      "medical_teams": 3,
+      "operating_rooms": 2
+    }
+  ],
+  "research": {
+    "seed": 42,
+    "speed_kmh": 35,
+    "speed_cv": 0.15,
+    "service_cv": 0.2,
+    "patient_cv": 0.1,
+    "loading_minutes": 2,
+    "unloading_minutes": 2,
+    "batch_wait_minutes": 3,
+    "patient_model": "dct",
+    "hospital_resources": true,
+    "triage_minutes": 2,
+    "treatment_minutes": 20,
+    "recovery_minutes": 30,
+    "failures_per_ambulance_hour": 0.1,
+    "repair_minutes": 12,
+    "discoveries_per_hour": 0.3,
+    "discovery_immediate": 1,
+    "discovery_delayed": 1,
+    "road_speeds": {
+      "primary": 50,
+      "secondary": 40,
+      "residential": 30,
+      "track": 20
+    },
+    "patient_overrides": [
+      {
+        "id": 1,
+        "model": "weibull",
+        "eta_case": 0,
+        "minutes_before_start": 5
+      }
+    ]
+  },
+  "research_events": [
+    {
+      "kind": "capacity",
+      "time": 60,
+      "id": 1,
+      "beds_lost": 2,
+      "duration": 25
+    },
+    {
+      "kind": "discover",
+      "time": 35,
+      "id": 2,
+      "immediate": 1,
+      "delayed": 2,
+      "injury": 30
+    }
+  ]
+}
