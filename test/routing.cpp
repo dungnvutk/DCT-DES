@@ -22,6 +22,16 @@ void routeTests() {
     check(!junction[0][1] && !junction[0][2],"Crossing or out-of-range marker was reachable");
     const auto same=roadRoutes({{{0,0},{100,0}}},0.01,{{55,0}},{{45,0}});
     check(std::abs(same[0][0]->km-0.1)<1e-8,"Two markers on one road took an unnecessary detour");
+    // A reusable topology must not retain marker splits between queries.
+    const std::vector<Line> roads{{{0,0},{0,100}},{{0,50},{100,50}},{{100,50},{100,100}}};
+    const RoadNetwork reused(roads);
+    const auto first=reused.routes(.01,{{0,10},{100,100}},{{50,50},{0,50},{0,50},{200,200}});
+    check(first[0][0]&&std::abs(first[0][0]->km-.9)<1e-10,"Indexed vertical T junction failed");
+    check(first[0][1]&&first[0][2]&&first[0][1]->points==first[0][2]->points,"Duplicate target mismatch");
+    check(!first[0][3],"Out-of-range target was reachable");
+    const auto again=reused.routes(.01,{{0,20}},{{25,50}});
+    const auto fresh=roadRoutes(roads,.01,{{0,20}},{{25,50}});
+    check(again[0][0]&&fresh[0][0]&&again[0][0]->km==fresh[0][0]->km&&again[0][0]->points==fresh[0][0]->points,"Reusable topology leaked marker splits");
     const auto empty=roadRoutes({},0.01,{{55,0}},{{45,0}});
     check(!empty[0][0],"An empty network produced a route");
 }
