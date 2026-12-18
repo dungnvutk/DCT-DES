@@ -1,6 +1,6 @@
-# DCT-DES | Digital Twin Simulator in C++
+# DTS-Cpp | Digital Twin Simulator in C++
 
-A C++20 research simulator for **Dynamic Casualty Transportation (DCT)** and **Discrete-Event Simulation (DES)** of ambulance evacuation. The application models casualty demand, hospital capacity, ambulance availability, road-network travel, and patient survival probability.
+**DTS-Cpp (Digital Twin Simulator in C++)** is a C++20 research simulator for **Dynamic Casualty Transportation (DCT)** and **Discrete-Event Simulation (DES)** of ambulance evacuation. The application models casualty demand, hospital capacity, ambulance availability, road-network travel, and patient survival probability.
 
 The entire simulation engine runs in native C++. A lightweight browser interface communicates with the executable over a local HTTP server. **No Python runtime or cloud service is required.**
 
@@ -11,12 +11,20 @@ The entire simulation engine runs in native C++. A lightweight browser interface
 - **Road-network routing:** shortest paths along connected road segments; geographic map scale and travel-time calculation.
 - **Static optimization:** five dispatch methods, ambulance-trip schedules, method comparisons, survival CDFs, and CSV export.
 - **Dynamic evacuation:** interactive playback, timeline, ambulance breakdowns, road closures, newly discovered casualties, and event-triggered reoptimization.
-- **Dynamic survival comparison:** empirical CDFs for Greedy Survival, Advanced DCT and Immediate-first under the same incident schedule.
+- **Dynamic survival comparison:** empirical CDFs for Greedy Survival, Advanced DCT, Immediate-first, and Reinforcement Learning under the same incident schedule.
 - **Patient menu:** plot the DCT, Weibull, Sacco RPM, and stochastic survival models with zoom, pan and SVG export.
 - **Research tools:** pooled transport, configurable hospital queues, patient-level survival, stochastic incidents and travel, parallel batch experiments, tracking, facility placement search, and GPS travel-time calibration.
 - **Project management:** save and load `.dts` files, including road maps, locations, scenario settings, and static results.
 
 ## Build and run
+
+If you cloned this repository before its rename, update the remote URL from inside your existing local checkout:
+
+```bash
+git remote set-url origin https://github.com/dungnvutk/DTS-Cpp.git
+git pull
+```
+
 
 ### Prerequisites
 
@@ -32,8 +40,8 @@ Pinned cpp-httplib and picojson headers are included in `deps/`. HiGHS and Expat
 With Visual Studio, CMake, and vcpkg installed, run the following in PowerShell. Replace the example vcpkg path with your installation location:
 
 ```powershell
-git clone https://github.com/dungnvutk/DCT-DES.git
-cd DCT-DES
+git clone https://github.com/dungnvutk/DTS-Cpp.git
+cd DTS-Cpp
 
 vcpkg install highs:x64-windows expat:x64-windows
 
@@ -49,8 +57,8 @@ ctest --test-dir build -C Release --output-on-failure
 Install a C++ compiler, CMake, HiGHS and Expat (with discoverable CMake package configurations), then run:
 
 ```bash
-git clone https://github.com/dungnvutk/DCT-DES.git
-cd DCT-DES
+git clone https://github.com/dungnvutk/DTS-Cpp.git
+cd DTS-Cpp
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ctest --test-dir build --output-on-failure
@@ -179,7 +187,7 @@ The **Research**, **Experiment**, **Placement**, and **GPS validation** menu but
 
 ### 1. Multi-patient ambulance trips
 
-Set **Ambulance Capacity** (1–1000) and run Research. Each vehicle can load up to that many waiting patients from one casualty collection point and unload them at one hospital. The capacity is enforced at assignment and boarding, and reservations prevent duplicate assignments. Configure loading and unloading duration per batch; optional batch-fill waiting occurs at pickup when seats remain, and can add newly available patients from that CCP before loading. No transfers between ambulances or multi-CCP/multi-hospital stops are modeled.
+Set **Ambulance Capacity** (1–1000) and run Research. Each vehicle can load up to that many waiting patients from one casualty collection point and unload them at one hospital. The capacity is enforced at assignment and boarding, and reservations prevent duplicate assignments. Configure loading and unloading duration per batch; optional batch-fill waiting occurs at pickup when seats remain, and can add newly available patients from that CCP before loading. Routine trips do not include transfers between ambulances or multi-CCP/multi-hospital stops; emergency rescue transfers can be scheduled as incidents.
 
 Research offers four policies:
 - **Greedy Survival**: selects a feasible batch with maximum predicted sum of individual survival probabilities.
