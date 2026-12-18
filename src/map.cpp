@@ -7,6 +7,7 @@
 #include <limits>
 #include <map>
 #include <numbers>
+#include <numeric>
 #include <queue>
 #include <set>
 #include <stdexcept>
@@ -190,6 +191,7 @@ Network buildNetwork(const std::vector<Line>& roads,const std::vector<double>& s
     Network network;
     std::set<Point> endpoints;
     for (const auto& line : roads) {
+        if(line.empty())continue;
         endpoints.insert(line.front());
         endpoints.insert(line.back());
     }
@@ -263,70 +265,142 @@ Json importMap(const Json& geojson) {
                        {"projection",Json(Object{{"center_lon",Json((west+east)/2)},{"center_lat",Json((south+north)/2)},{"km_per_lon_degree",Json(horizontal)},{"km_per_lat_degree",Json(kmPerDegree)}})}});
 }
 
+// Immutable adjacency and a bounding-volume hierarchy are shared by all
+// queries. Marker splits live in a sparse, query-local overlay.
 struct RoadNetwork::Impl {
+    struct Box {
+        Point lo{std::numeric_limits<double>::infinity(),std::numeric_limits<double>::infinity()};
+        Point hi{-std::numeric_limits<double>::infinity(),-std::numeric_limits<double>::infinity()};
+        void include(Point p){for(int d=0;d<2;++d){lo[d]=std::min(lo[d],p[d]);hi[d]=std::max(hi[d],p[d]);}}
+        double distance(Point p)const{return std::hypot(std::max({lo[0]-p[0],0.,p[0]-hi[0]}),
+                                                       std::max({lo[1]-p[1],0.,p[1]-hi[1]}));}
+    };
+    struct Cell {Box bounds;size_t first,last;int left=-1,right=-1;};
+    struct Snap {double distance=std::numeric_limits<double>::infinity(),fraction=0;size_t edge=0;};
     Line nodes;
     std::vector<Edge> edges;
+    Graph graph;
+    std::vector<std::array<size_t,2>> slots;
+    std::vector<size_t> spatialOrder;
+    std::vector<Cell> cells;
     bool weighted;
+    int buildCell(size_t first,size_t last){
+        Box bounds;
+        for(size_t i=first;i<last;++i){const auto& e=edges[spatialOrder[i]];bounds.include(nodes[e.a]);bounds.include(nodes[e.b]);}
+        const int id=int(cells.size());cells.push_back({bounds,first,last});
+        if(last-first>8){
+            int axis=(bounds.hi[1]-bounds.lo[1]>bounds.hi[0]-bounds.lo[0])?1:0;
+            auto mid=first+(last-first)/2;
+            auto center=[&](size_t i){const auto& e=edges[i];return nodes[e.a][axis]+nodes[e.b][axis];};
+            std::nth_element(spatialOrder.begin()+first,spatialOrder.begin()+mid,spatialOrder.begin()+last,
+                [&](size_t a,size_t b){return std::pair{center(a),a}<std::pair{center(b),b};});
+            int left=buildCell(first,mid),right=buildCell(mid,last);
+            cells[id].left=left;cells[id].right=right;
+        }
+        return id;
+    }
+    void nearest(int id,Point p,Snap& best)const{
+        const auto& c=cells[id];
+        // Conservatively pad the lower bound for floating-point interpolation.
+        // Exact projection and original edge index decide all equal distances.
+        if(c.bounds.distance(p)>best.distance+1e-10*std::max(1.,best.distance))return;
+        if(c.left<0){
+            for(size_t j=c.first;j<c.last;++j){
+                size_t i=spatialOrder[j];const auto& e=edges[i];
+                auto a=nodes[e.a],b=nodes[e.b];
+                double t=std::clamp(projection(p,a,b),0.,1.);
+                double offset=length(p,interpolate(a,b,t));
+                if(offset<best.distance||(offset==best.distance&&i<best.edge))best={offset,t,i};
+            }
+        }else{
+            int a=c.left,b=c.right;
+            if(cells[b].bounds.distance(p)<cells[a].bounds.distance(p))std::swap(a,b);
+            nearest(a,p,best);nearest(b,p,best);
+        }
+    }
     explicit Impl(const std::vector<Line>& roads,const std::vector<double>& speeds={}):weighted(!speeds.empty()){
         if(weighted&&(roads.size()!=speeds.size()||std::any_of(speeds.begin(),speeds.end(),[](double a){return !std::isfinite(a)||a<=0;})))throw std::runtime_error("Invalid road speeds");
         auto network=buildNetwork(roads,speeds);
         nodes=std::move(network.nodes);edges=std::move(network.edges);
+        graph.resize(nodes.size());slots.reserve(edges.size());
+        for(auto [a,b,weight]:edges){
+            slots.push_back({graph[a].size(),graph[b].size()});
+            double distance=length(nodes[a],nodes[b])*weight;
+            graph[a].emplace_back(b,distance);graph[b].emplace_back(a,distance);
+        }
+        spatialOrder.resize(edges.size());std::iota(spatialOrder.begin(),spatialOrder.end(),size_t(0));
+        if(!edges.empty())buildCell(0,edges.size());
     }
 };
 RoadNetwork::RoadNetwork(const std::vector<Line>& roads):impl(std::make_shared<Impl>(roads)){}
 RoadNetwork::RoadNetwork(const std::vector<Line>& roads,const std::vector<double>& speeds):impl(std::make_shared<Impl>(roads,speeds)){}
 RouteMatrix RoadNetwork::routes(double scale,const std::vector<Point>& hospitals,const std::vector<Point>& sites)const {
-    auto nodes=impl->nodes;
+    const auto& nodes=impl->nodes;
     const auto& edges=impl->edges;
-    std::vector<std::vector<std::pair<double,int>>> splits(edges.size());
+    const int baseCount=int(nodes.size());
+    Line extraNodes;
+    auto location=[&](int i)->Point{return i<baseCount?nodes[i]:extraNodes[i-baseCount];};
+    std::map<size_t,std::vector<std::pair<double,int>>> splits;
     std::map<Point,int> snapped;
     for (const auto* locations : {&hospitals,&sites}) for (Point p : *locations) {
         if (snapped.contains(p)) continue;
-        double best=std::numeric_limits<double>::infinity(), fraction=0;
-        std::size_t chosen=0;
-        for (std::size_t i=0;i<edges.size();++i) {
-            const auto [a,b,weight]=edges[i];
-            const auto start=nodes[a], end=nodes[b];
-            const auto t=std::clamp(projection(p,start,end),0.0,1.0);
-            const auto offset=length(p,interpolate(start,end,t));
-            if (offset<best) { best=offset; chosen=i; fraction=t; }
-        }
-        if (best*scale>AccessKm) { snapped[p]=-1; continue; }
-        const auto [a,b,weight]=edges[chosen];
+        if(edges.empty()){snapped[p]=-1;continue;}
+        Impl::Snap snap;
+        impl->nearest(0,p,snap);
+        if (snap.distance*scale>AccessKm) { snapped[p]=-1; continue; }
+        const auto [a,b,weight]=edges[snap.edge];
+        const double fraction=snap.fraction;
         if (fraction==0 || fraction==1) snapped[p]=fraction==0?a:b;
         else {
-            auto& stops=splits[chosen];
+            auto& stops=splits[snap.edge];
             const auto at=std::find_if(stops.begin(),stops.end(),[&](auto stop){return stop.first==fraction;});
             if (at!=stops.end()) snapped[p]=at->second;
             else {
-                const int index=static_cast<int>(nodes.size());
-                nodes.push_back(interpolate(nodes[a],nodes[b],fraction));
+                const int index=baseCount+int(extraNodes.size());
+                extraNodes.push_back(interpolate(nodes[a],nodes[b],fraction));
                 stops.emplace_back(fraction,index);
                 snapped[p]=index;
             }
         }
     }
-    Graph graph(nodes.size());
-    auto connect=[&](int a,int b,double weight){
-        const auto distance=length(nodes[a],nodes[b])*weight;
-        graph[a].emplace_back(b,distance); graph[b].emplace_back(a,distance);
+    // Preserve base adjacency order and node numbering exactly, even for
+    // multiple marker splits on one edge. Only touched endpoints are copied.
+    const size_t graphSize=nodes.size()+extraNodes.size();
+    const auto& baseGraph=impl->graph;
+    Graph overlay;
+    std::vector<int> changed;
+    if(!splits.empty())changed.assign(graphSize,-1);
+    auto modify=[&](int n)->std::vector<std::pair<int,double>>&{
+        int& slot=changed[n];
+        if(slot<0){slot=int(overlay.size());if(n<baseCount)overlay.push_back(baseGraph[n]);else overlay.emplace_back();}
+        return overlay[slot];
     };
-    for (std::size_t i=0;i<edges.size();++i) {
-        auto [a,b,weight]=edges[i];
-        auto& stops=splits[i];
+    for(auto& [i,stops]:splits){
+        const auto [a,b,weight]=edges[i];
         std::sort(stops.begin(),stops.end());
-        for (const auto& [fraction,node] : stops) { connect(a,node,weight); a=node; }
-        connect(a,b,weight);
+        int prev=a;
+        for(auto [fraction,n]:stops){
+            double d=length(location(prev),location(n))*weight;
+            if(prev==a)modify(a)[impl->slots[i][0]]={n,d};else modify(prev).emplace_back(n,d);
+            modify(n).emplace_back(prev,d);prev=n;
+        }
+        double d=length(location(prev),location(b))*weight;
+        modify(prev).emplace_back(b,d);
+        modify(b)[impl->slots[i][1]]={prev,d};
     }
+    auto neighbors=[&](int n)->const std::vector<std::pair<int,double>>&{
+        if(!changed.empty()&&changed[n]>=0)return overlay[changed[n]];
+        return baseGraph[n];
+    };
     RouteMatrix matrix(hospitals.size(),std::vector<std::optional<Route>>(sites.size()));
-    std::vector<bool> targets(graph.size());
+    std::vector<bool> targets(graphSize);
     int targetCount=0;
     for(Point site:sites){int target=snapped.at(site);if(target>=0&&!targets[target]){targets[target]=true;++targetCount;}}
     for (std::size_t h=0;h<hospitals.size();++h) {
         const int start=snapped.at(hospitals[h]);
         if (start<0) continue;
-        std::vector<double> distance(graph.size(),std::numeric_limits<double>::infinity());
-        std::vector<int> previous(graph.size(),-1);
+        std::vector<double> distance(graphSize,std::numeric_limits<double>::infinity());
+        std::vector<int> previous(graphSize,-1);
         using Entry=std::pair<double,int>;
         std::priority_queue<Entry,std::vector<Entry>,std::greater<>> queue;
         distance[start]=0; queue.emplace(0,start);
@@ -335,18 +409,18 @@ RouteMatrix RoadNetwork::routes(double scale,const std::vector<Point>& hospitals
             const auto [cost,node]=queue.top(); queue.pop();
             if (cost!=distance[node]) continue;
             if(targets[node]&&!--remaining)break;
-            for (const auto& [next,leg] : graph[node]) if (cost+leg<distance[next]) {
+            for (const auto& [next,leg] : neighbors(node)) if (cost+leg<distance[next]) {
                 distance[next]=cost+leg; previous[next]=node; queue.emplace(distance[next],next);
             }
         }
         for (std::size_t s=0;s<sites.size();++s) {
             const int target=snapped.at(sites[s]);
             if (target<0 || !std::isfinite(distance[target])) continue;
-            const auto km=scale*(distance[target]+length(hospitals[h],nodes[start])+
-                                 length(sites[s],nodes[target]));
+            const auto km=scale*(distance[target]+length(hospitals[h],location(start))+
+                                 length(sites[s],location(target)));
             Line points{sites[s]};
             for (int node=target;node>=0;node=previous[node])
-                if (length(points.back(),nodes[node])>Epsilon) points.push_back(nodes[node]);
+                if (length(points.back(),location(node))>Epsilon) points.push_back(location(node));
             if (length(points.back(),hospitals[h])>Epsilon) points.push_back(hospitals[h]);
             if(!impl->weighted)matrix[h][s]=Route{km,std::move(points)};
             else {
@@ -357,10 +431,10 @@ RouteMatrix RoadNetwork::routes(double scale,const std::vector<Point>& hospitals
                     route.km+=d*scale;route.travelMinutes+=weightedPixels*scale*60/Speed;
                     route.points.push_back(pos);route.segmentMinutes.push_back(weightedPixels*scale*60/Speed);
                 };
-                append(nodes[target],length(sites[s],nodes[target]));
+                append(location(target),length(sites[s],location(target)));
                 for(int n=target;previous[n]>=0;n=previous[n])
-                    append(nodes[previous[n]],distance[n]-distance[previous[n]]);
-                append(hospitals[h],length(nodes[start],hospitals[h]));
+                    append(location(previous[n]),distance[n]-distance[previous[n]]);
+                append(hospitals[h],length(location(start),hospitals[h]));
                 matrix[h][s]=std::move(route);
             }
         }

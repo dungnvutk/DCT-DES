@@ -1,4 +1,5 @@
 #include "engine.hpp"
+#include "output_json.hpp"
 #include "incidents.hpp"
 #include <interfaces/highs_c_api.h>
 #include <algorithm>
@@ -562,19 +563,25 @@ struct Engine {
         }
         for(size_t i=0;i<closed.size();++i)if(closed[i])blocked.emplace_back(num(i+1));
         for(auto&p:patients){admitted+=p.arrival>=0;score+=probability(p);}
-        return Json(Object{{"minute",num(time)},{"vehicles",Json(positions)},{"closed",Json(blocked)},{"slowdowns",slowdowns.json()},{"ccps",Json(std::move(ccps))},{"closed_hospitals",Json(std::move(closedHospitals))},{"communication_down",Json(communications>0)},{"transfers",num(transfers)},{"deteriorations",num(deteriorations)},{"admitted",num(admitted)},{"total",num(patients.size())},{"score",num(score)},{"replans",num(replans)},{"fallbacks",num(fallbacks)},{"completed_trips",num(trips)},{"ambulance_capacity",num(capacity)}});
+        Object out{{"minute",num(time)},{"slowdowns",slowdowns.json()},{"communication_down",Json(communications>0)},{"transfers",num(transfers)},{"deteriorations",num(deteriorations)},{"admitted",num(admitted)},{"total",num(patients.size())},{"score",num(score)},{"replans",num(replans)},{"fallbacks",num(fallbacks)},{"completed_trips",num(trips)},{"ambulance_capacity",num(capacity)}};
+        output::put(out,"vehicles",output::take(std::move(positions)));output::put(out,"closed",output::take(std::move(blocked)));
+        output::put(out,"ccps",output::take(std::move(ccps)));output::put(out,"closed_hospitals",output::take(std::move(closedHospitals)));
+        return output::take(std::move(out));
     }
     Json result(bool frames) {
         trainRl();
         Array snapshots;
         if(frames)snapshots.reserve(horizon+1);
-        if(frames){if(futureFleet*static_cast<size_t>(horizon+1)>250000)throw std::runtime_error("Too many playback frames; shorten the horizon");for(int t=0;t<=horizon;++t){run(t);snapshots.push_back(frame());}}
+        if(frames){if(futureFleet*static_cast<size_t>(horizon+1)>250000)throw std::runtime_error("Too many playback frames; shorten the horizon");for(int t=0;t<=horizon;++t){run(t);output::append(snapshots,frame());}}
         else run(horizon);
-        Array probs,roads;for(auto&p:patients)probs.push_back(num(probability(p)));
+        Array probs,roads;probs.reserve(patients.size());roads.reserve(segments.size());for(auto&p:patients)probs.push_back(num(probability(p)));
         for(auto&s:segments)roads.emplace_back(Array{xy(s[0]),xy(s[1])});
-        Object result{{"final",frame()},{"probabilities",Json(probs)},{"frames",Json(snapshots)},{"segments",Json(roads)},{"log",Json(log)}};
+        Object result;
+        output::put(result,"final",frame());output::put(result,"probabilities",output::take(std::move(probs)));
+        output::put(result,"frames",output::take(std::move(snapshots)));output::put(result,"segments",output::take(std::move(roads)));
+        output::put(result,"log",output::take(std::move(log)));
         if(rl)result["rl"]=rl->info();
-        return Json(std::move(result));
+        return output::take(std::move(result));
     }
 };
 }
@@ -582,10 +589,10 @@ Json runDynamic(const Json& s){
     auto policy=string(required(s,"policy"));if(policy!="Greedy Survival"&&policy!="Advanced DCT"&&policy!="Immediate-first"&&policy!="Reinforcement Learning"&&policy!="All")throw std::runtime_error("Unknown dynamic policy");
     const bool frames=policy!="All"&&!(s.contains("summary_only")&&required(s,"summary_only").is<bool>()&&required(s,"summary_only").get<bool>());
     Object results;
-    if(policy=="All"||policy=="Greedy Survival"){Engine e(s,false);results.emplace("Greedy Survival",e.result(frames));}
-    if(policy=="All"||policy=="Advanced DCT"){Engine e(s,true);results.emplace("Advanced DCT",e.result(frames));}
-    if(policy=="All"||policy=="Immediate-first"){Engine e(s,false,true);results.emplace("Immediate-first",e.result(frames));}
-    if(policy=="All"||policy=="Reinforcement Learning"){Engine e(s,false,false,true);results.emplace("Reinforcement Learning",e.result(frames));}
-    return Json(results);
+    if(policy=="All"||policy=="Greedy Survival"){Engine e(s,false);output::put(results,"Greedy Survival",e.result(frames));}
+    if(policy=="All"||policy=="Advanced DCT"){Engine e(s,true);output::put(results,"Advanced DCT",e.result(frames));}
+    if(policy=="All"||policy=="Immediate-first"){Engine e(s,false,true);output::put(results,"Immediate-first",e.result(frames));}
+    if(policy=="All"||policy=="Reinforcement Learning"){Engine e(s,false,false,true);output::put(results,"Reinforcement Learning",e.result(frames));}
+    return output::take(std::move(results));
 }
 }

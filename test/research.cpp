@@ -168,6 +168,23 @@ void researchTools(){
     auto sequential=spec;sequential.get<Object>().at("experiment").get<Object>()["workers"]=n(1);
     auto one=runExperiments(sequential);auto& a=array(required(r,"runs"));auto& b=array(required(one,"runs"));
     for(size_t i=0;i<a.size();++i)check(val(required(a[i],"metrics"),"score")==val(required(b[i],"metrics"),"score"),"Experiment score changed with worker count");
+    // Per-worker project reuse must restore the original 1:2 fleet
+    // proportions after sweeping a single vehicle (which goes to H2).
+    auto unequal=base();cfg(unequal)["hospital_resources"]=Json(false);
+    auto& hs=unequal.get<Object>().at("hospitals").get<Array>();
+    hs[0].get<Object>()["capacity"]=n(20);
+    hs.push_back(parse(R"({"position":[10,0],"ambulances":2,"capacity":20})"));
+    Json fleetSpec(Object{{"project",unequal},{"experiment",parse(R"({"repetitions":2,"workers":1,"seed":9,"fleets":[1,3],"capacities":[1],"policies":["Greedy Survival","Immediate-first"]})")}});
+    auto fleetRuns=runExperiments(fleetSpec);
+    check(val(fleetRuns,"failed")==0&&val(fleetRuns,"count")==8,"Unequal fleet sweep failed");
+    for(const auto& row:array(required(fleetRuns,"runs"))){
+        auto direct=unequal;auto& hospitals=direct.get<Object>().at("hospitals").get<Array>();
+        const bool single=val(row,"fleet")==1;
+        hospitals[0].get<Object>()["ambulances"]=n(single?0:1);hospitals[1].get<Object>()["ambulances"]=n(single?1:2);
+        direct.get<Object>()["ambulance_capacity"]=n(1);direct.get<Object>()["policy"]=required(row,"policy");cfg(direct)["seed"]=required(row,"seed");
+        auto expected=runResearch(direct);
+        check(val(metrics(expected),"score")==val(metrics(row),"score"),"Fleet allocation drifted across reused worker runs");
+    }
     auto cancelled=runExperimentsControlled(spec,{},[](){return true;});check(val(cancelled,"completed")==0&&required(cancelled,"cancelled").get<bool>(),"Experiment cancellation failed");
     auto job=startExperiment(spec);Json status;
     for(int i=0;i<100;++i){status=experimentStatus(job);if(!required(status,"running").get<bool>())break;std::this_thread::sleep_for(std::chrono::milliseconds(20));}
