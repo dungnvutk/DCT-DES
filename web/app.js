@@ -554,7 +554,7 @@ $("dynamicMap").addEventListener("click",event=>{if(!segments.length||event.targ
 $("dynamicCdfButton").addEventListener("click",()=>dynTask(async generation=>{$("dynamicStatus").textContent="Comparing all four policies (including RL training)…";const r=await api("/api/dynamic",{...dynProject,events:incidents,policy:"All"});if(generation!==dynGeneration)return;const rows=Object.entries(r);cdfPlot($("dynamicCdf"),rows.map(([name,row])=>[name,row.probabilities]),`Dynamic survival CDF — capacity ${dynProject.ambulance_capacity??1}, not admitted by horizon = 0%`);$("dynamicStatus").textContent=rows.map(([name,row])=>`${name}: ${row.final.admitted}/${row.final.total} admitted, ${row.final.score.toFixed(3)} expected survivors${row.final.fallbacks?" (fallbacks "+row.final.fallbacks+")":""}${row.rl?` (trained ${row.rl.training_episodes} episodes${row.rl.budget_limited?", budget reached":""})`:""}`).join(" | ");}));
 
 // Native C++ provides the reference model data. The browser only renders it.
-let patientData=null, patientView=null, patientGeneration=0;
+let patientData=null, patientView=null, patientGeneration=0, patientHorizon=240;
 function renderPatientModel(){
   if(!patientData||!patientView)return;
   const d=patientData,[start,end]=patientView;
@@ -566,6 +566,7 @@ function renderPatientModel(){
   chart.append(svg("rect",{width:1000,height:560,fill:"white"}));
   text(500,27,d.title,{"font-size":20,"font-weight":600,"text-anchor":"middle"});
   text(500,50,d.source,{"font-size":14,"text-anchor":"middle"});
+  if(d.settings)text(500,68,`N=${d.settings.samples} · CV=${d.settings.cv} · Seed=${d.settings.seed}`,{"font-size":12,"text-anchor":"middle"});
   for(let i=0;i<=5;i++){
     const t=start+(end-start)*i/5,p=i/5;
     chart.append(svg("line",{x1:x(t),x2:x(t),y1:y(0),y2:y(1),stroke:"#dbe3e5"}),
@@ -577,6 +578,10 @@ function renderPatientModel(){
   clip.append(svg("rect",{x:80,y:80,width:660,height:390}));defs.append(clip);chart.append(defs);
   const lines=svg("g",{"clip-path":"url(#patientPlotClip)"});
   d.series.forEach((s,i)=>{
+    if(s.band?.length){
+      const upper=s.band.map(([t,lo,hi])=>x(t)+","+y(hi)),lower=s.band.slice().reverse().map(([t,lo,hi])=>x(t)+","+y(lo));
+      lines.append(svg("polygon",{points:upper.concat(lower).join(" "),fill:s.color,"fill-opacity":.10,stroke:"none"}));
+    }
     let path="";
     s.points.forEach(([t,p],j)=>{path+=j===0?"M"+x(t)+" "+y(p):s.step?" H"+x(t)+" V"+y(p):" L"+x(t)+" "+y(p);});
     lines.append(svg("path",{d:path,fill:"none",stroke:s.color,"stroke-width":2.4,"stroke-dasharray":s.dash}));
@@ -599,22 +604,30 @@ function patientWindow(center,span){
   const left=Math.max(0,Math.min(patientData.horizon-span,center-span/2));
   patientView=[left,left+span];renderPatientModel();
 }
-$("patientMenu").addEventListener("change",async()=>{
-  const model=$("patientMenu").value;$("patientMenu").value="";
-  if(!model)return;
+async function loadPatientModel(model){
   const generation=++patientGeneration;patientData=null;patientView=null;
   $("patientTitle").textContent="Patient survival model";$("patientNote").textContent="Loading model…";
   $("patientChart").replaceChildren();
-  for(const id of ["patientZoomIn","patientZoomOut","patientLeft","patientRight","patientReset","patientExport"])$(id).disabled=true;
-  $("patientDialog").showModal();
+  for(const id of ["patientZoomIn","patientZoomOut","patientLeft","patientRight","patientReset","patientExport","patientRegenerate"])$(id).disabled=true;
   try{
-    const d=await api("/api/patient-model",{model,horizon:currentHorizon()});
+    const request={model,horizon:patientHorizon};
+    if(model==="stochastic")Object.assign(request,{seed:$("patientSeed").valueAsNumber,samples:$("patientSamples").valueAsNumber,cv:$("patientCv").valueAsNumber});
+    const d=await api("/api/patient-model",request);
     if(generation!==patientGeneration)return;
     patientData=d;patientView=[0,d.horizon];
-    $("patientTitle").textContent=d.title;$("patientNote").textContent=d.note;
+    $("patientTitle").textContent=d.title;
+    $("patientNote").textContent=d.note+(d.settings?` Seed ${d.settings.seed}; samples ${d.settings.samples}; CV ${d.settings.cv}.`:"");
     $("patientReset").disabled=false;renderPatientModel();
   }catch(e){if(generation===patientGeneration)$("patientNote").textContent=e.message;}
+  finally{if(generation===patientGeneration)$("patientRegenerate").disabled=false;}
+}
+$("patientMenu").addEventListener("change",()=>{
+  const model=$("patientMenu").value;$("patientMenu").value="";
+  if(!model)return;
+  patientHorizon=currentHorizon();$("patientStochasticOptions").hidden=model!=="stochastic";
+  $("patientDialog").showModal();loadPatientModel(model);
 });
+$("patientStochasticOptions").addEventListener("submit",event=>{event.preventDefault();loadPatientModel("stochastic");});
 $("closePatient").addEventListener("click",()=>$("patientDialog").close());
 $("patientDialog").addEventListener("close",()=>{++patientGeneration;});
 $("patientZoomIn").addEventListener("click",()=>{const [a,b]=patientView;patientWindow((a+b)/2,(b-a)/2);});
@@ -625,8 +638,8 @@ $("patientReset").addEventListener("click",()=>patientWindow(patientData.horizon
 $("patientExport").addEventListener("click",()=>download(new XMLSerializer().serializeToString($("patientChart").firstChild),"image/svg+xml","survival_model.svg"));
 
 // Research workflow: the original static / dynamic simulation paths are intentionally unchanged.
-const researchFields={rSeed:"seed",rSpeed:"speed_kmh",rSpeedCv:"speed_cv",rServiceCv:"service_cv",rPatientCv:"patient_cv",rLoad:"loading_minutes",rUnload:"unloading_minutes",rBatchWait:"batch_wait_minutes",rTriage:"triage_minutes",rTreatment:"treatment_minutes",rRecovery:"recovery_minutes",rRpm:"rpm",rEta:"weibull_eta_case",rFailure:"failures_per_ambulance_hour",rRepair:"repair_minutes",rDiscovery:"discoveries_per_hour",rImmediate:"discovery_immediate",rDelayed:"discovery_delayed"};
-const researchDefaults={seed:1,speed_kmh:35,speed_cv:0,service_cv:0,patient_cv:0,loading_minutes:2,unloading_minutes:2,batch_wait_minutes:0,triage_minutes:2,treatment_minutes:30,recovery_minutes:60,rpm:8,weibull_eta_case:0,failures_per_ambulance_hour:0,repair_minutes:20,discoveries_per_hour:0,discovery_immediate:1,discovery_delayed:1,patient_model:"dct",hospital_resources:true,road_speeds:{},patient_overrides:[]};
+const researchFields={rSeed:"seed",rSpeed:"speed_kmh",rSpeedCv:"speed_cv",rServiceCv:"service_cv",rPatientCv:"patient_cv",rStochasticCv:"stochastic_cv",rLoad:"loading_minutes",rUnload:"unloading_minutes",rBatchWait:"batch_wait_minutes",rTriage:"triage_minutes",rTreatment:"treatment_minutes",rRecovery:"recovery_minutes",rRpm:"rpm",rEta:"weibull_eta_case",rFailure:"failures_per_ambulance_hour",rRepair:"repair_minutes",rDiscovery:"discoveries_per_hour",rImmediate:"discovery_immediate",rDelayed:"discovery_delayed"};
+const researchDefaults={seed:1,speed_kmh:35,speed_cv:0,service_cv:0,patient_cv:0,stochastic_cv:.35,loading_minutes:2,unloading_minutes:2,batch_wait_minutes:0,triage_minutes:2,treatment_minutes:30,recovery_minutes:60,rpm:8,weibull_eta_case:0,failures_per_ambulance_hour:0,repair_minutes:20,discoveries_per_hour:0,discovery_immediate:1,discovery_delayed:1,patient_model:"dct",hospital_resources:true,road_speeds:{},patient_overrides:[]};
 let experimentJobId=null;
 let researchResult=null,researchProject=null,researchPage=0,researchTick=null,researchBusy=false,trackedAmbulance=0,experimentResult=null,placementResult=null,gpsResult=null;
 const fmt=(x,d=2)=>typeof x==="number"?x.toFixed(d):"—";

@@ -12,7 +12,7 @@ The entire simulation engine runs in native C++. A lightweight browser interface
 - **Static optimization:** five dispatch methods, ambulance-trip schedules, method comparisons, survival CDFs, and CSV export.
 - **Dynamic evacuation:** interactive playback, timeline, ambulance breakdowns, road closures, newly discovered casualties, and event-triggered reoptimization.
 - **Dynamic survival comparison:** empirical CDFs for Greedy Survival, Advanced DCT and Immediate-first under the same incident schedule.
-- **Patient menu:** plot the DCT, Weibull, and Sacco RPM survival models with zoom, pan and SVG export.
+- **Patient menu:** plot the DCT, Weibull, Sacco RPM, and stochastic survival models with zoom, pan and SVG export.
 - **Research tools:** pooled transport, configurable hospital queues, patient-level survival, stochastic incidents and travel, parallel batch experiments, tracking, facility placement search, and GPS travel-time calibration.
 - **Project management:** save and load `.dts` files, including road maps, locations, scenario settings, and static results.
 
@@ -74,13 +74,16 @@ Open **http://127.0.0.1:8080** in your browser after starting the executable. Th
 
 ### Patient survival models
 
-The **Patient** menu provides three interactive reference graphs:
+The **Patient** menu provides four interactive reference graphs:
 
 | Model | Curves |
 |---|---|
 | DCT Survival Model | Six scaled log-logistic Immediate/Delayed × Low/Moderate/High curves, used by dispatch. |
 | Weibull Survival Model | Four untreated survival curves based on Sun, Argon & Ziya (2018), [doi:10.1287/mnsc.2017.2855](https://doi.org/10.1287/mnsc.2017.2855). |
 | Sacco RPM Survival Model | Thirteen triage-score trajectories (RPM 0–12), based on Sacco et al. (2005), [doi:10.1197/j.aem.2005.04.003](https://doi.org/10.1197/j.aem.2005.04.003), [blunt-trauma probabilities](https://patents.google.com/patent/US20050177393A1/en), and [Wang (2011), Table 3.1](https://d-scholarship.pitt.edu/10651/1/wy_dissertation.pdf). |
+| Stochastic Survival Model | Six Monte Carlo mean DCT-derived curves with shaded empirical 10th–90th percentile patient ranges; adjustable seed, cohort size and frailty CV. |
+
+The stochastic extension follows the multiplicative frailty framework (Balan & Putter, 2020, [A tutorial on frailty models](https://doi.org/10.1177/0962280220921889)). For a DCT baseline S₀(t) with S₀(0) = p₀, each virtual patient draws a positive lognormal frailty Z with mean 1 and coefficient of variation c. Its modeled probability is S(t | Z) = p₀ × (S₀(t)/p₀)^Z. Frailty is constant per patient; the curves decline monotonically and c = 0 recovers DCT. Default c = 0.35 is an illustrative modeling assumption, not a calibrated trauma parameter. The plot shows the mean of 1,000 samples (initial seed 42) per curve and their nearest-rank 10th–90th percentile probability range, not a confidence interval. Set seed (0–2,147,483,647), samples (100–5,000) and c (0–1), then click **Regenerate**. Indexed SplitMix64/Box–Muller sampling is shared with the Python implementation, and the six groups use common random samples. The plot does not sample actual deaths.
 
 The additional models in the Patient menu are reference visualizations; selecting a graph does not change original dispatch scoring. Research mode can explicitly select patient-specific models. Sacco curves are stepwise and stop at 360 minutes rather than extrapolating. Older projects without ambulance capacity load with the default of 1.
 
@@ -182,7 +185,7 @@ Configure hospital bed counts in the scenario editor, and medical-team/operating
 
 ### 3. Individual patients and heterogeneous road speeds
 
-Research supports model choice and individual initial-patient overrides: DCT severity, Weibull published case, Sacco RPM, injury minutes before start, triage, lifetime multiplier, treatment and recovery durations. Patient IDs are assigned in CCP order, immediate then delayed, prior to overrides. Sacco curves are not extrapolated beyond 360 adjusted minutes; invalid horizons/parameters are rejected. The additional survival curves are illustrative literature models, not validated clinical decision models.
+Research supports model choice and individual initial-patient overrides: DCT severity, Weibull published case, Sacco RPM, stochastic DCT frailty, injury minutes before start, triage, lifetime multiplier, treatment and recovery durations. Patient IDs are assigned in CCP order, immediate then delayed, prior to overrides. Sacco curves are not extrapolated beyond 360 adjusted minutes; invalid horizons/parameters are rejected. The additional survival curves are illustrative literature models, not validated clinical decision models.
 
 New GeoJSON and OSM imports preserve `road_types` (highway tags) and a local geographic projection. Set base speed and optional speed overrides such as `{"primary":50,"residential":25,"track":15}`. Research uses time-weighted shortest paths and segment-specific travel durations; unclassified/older roads use base speed, short marker access connectors use 35 km/h. Duplicate road segments retain the first class. Original engines continue to use distance-based routing and 35 km/h.
 
@@ -196,6 +199,8 @@ For instance, a hospital capacity incident is:
 ```
 
 Research results show an interactive minute slider and play/pause, vehicle phase and onboard/reserved patient IDs, hospital queue/bed counts, patient histories and ambulance trip records. Final metrics include survival by triage, arrivals, treatment starts, evacuation and pickup waiting times measured since injury, treatment wait since handover, distance, empty travel, utilization, trips, optimization time and fallbacks. Export full JSON, individual patient CSV, and completed trip CSV. Playback and tracking may be disabled for large experiments.
+
+**Stochastic frailty scoring in Research:** Choose **Stochastic (DCT frailty)** as the default patient model or in an individual patient override. Set **Stochastic frailty CV** (default 0.35) and the Research seed. One positive frailty is assigned deterministically by seed and patient ID (index ID−1), including newly discovered patients, and remains fixed throughout the simulation; the same initial patients receive the same frailty across dispatch policies. It modifies the DCT probability used in dispatch predictions and scoring at admission/treatment initiation; the exported patient rows record `frailty` (1 for non-stochastic models). For stochastic patients the existing lifetime multiplier can additionally scale elapsed time before computing frailty-adjusted survival; set Lifetime multiplier CV to 0 to isolate the new frailty uncertainty. Frailty CV 0 recovers DCT at identical elapsed times. The model computes expected survivors, not sampled binary deaths; no original Static or Dynamic default changes. Experiments reuse the selected model and sample frailties from each replication seed. JSON: `research.patient_model = "stochastic"`, `research.stochastic_cv = 0.35`; patient override `model = "stochastic"`. Configure these in Research before running a sweep.
 
 ### 5. Experiment and Monte Carlo
 
