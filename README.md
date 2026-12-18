@@ -67,7 +67,7 @@ Open **http://127.0.0.1:8080** in your browser after starting the executable. Th
 1. Select **Open map** and load a GeoJSON or OSM XML map, or choose one of the examples.
 2. Select **Add CCP**, click a location, and enter immediate and delayed casualty counts.
 3. Select **Add hospital**, click a location, and enter the ambulance count and hospital capacity.
-4. Set the survival severity (default Moderate) and simulation horizon (1–1440 minutes; default 240). Ambulance Capacity defaults to 1. It is used by the opt-in Research engine; original static and dynamic dispatch methods still transport one patient per trip.
+4. Set the survival severity (default Moderate) and simulation horizon (1–1440 minutes; default 240). Ambulance Capacity defaults to 1. It is used by Dynamic and Research. Static dispatch methods remain one-patient-per-trip.
 5. Choose a static dispatch method and click **Run simulation**, or click **Compare all** to evaluate every static method.
 6. Click **Dynamic** to simulate disruptions and changing patient demand on an imported road network.
 7. Save the configured scenario as a `.dts` project.
@@ -101,6 +101,10 @@ The static horizon limits **pickup time**, so hospital arrival may occur afterwa
 ## Dynamic evacuation
 
 The Dynamic window simulates individual ambulances and patients under scheduled incidents.
+
+Set **Ambulance Capacity** (1–1000) in the scenario or directly in Dynamic. All three dynamic policies use it. Each trip carries up to capacity waiting patients from one CCP to one hospital, limited by available hospital beds. Beds are reserved for each assigned patient, even before pickup. Partial loads are allowed; no waiting for future patients or multi-stop pooling is modeled. Travel and loading assumptions remain those of the original Dynamic engine (instantaneous pickup/admission, constant 35 km/h). Changing capacity resets the replay and clears the comparison CDF. Map labels show onboard patients / capacity, and hovering an ambulance shows its assigned patient IDs. The status includes completed trips.
+
+With capacity >1, Greedy Survival maximizes the sum of predicted survival for each feasible batch, and Immediate-first prioritizes the number of immediate patients before arrival time. Advanced DCT retains full remaining-horizon vehicle flow; each candidate trip has an integer vehicle count x and group-specific integer passenger counts y, constrained by x ≤ sum(y) ≤ capacity × x, per-group demand and hospital beds. Onboard groups remain together during road changes, repair or replanning. Capacity 1 uses the original single-patient formulation. The rolling solve limit and fallback remain unchanged.
 
 | Policy | Description |
 |---|---|
@@ -151,7 +155,7 @@ The application can open earlier Python version 3 `.dts` road projects and versi
 
 ## Extended research workflow
 
-The **Research**, **Experiment**, **Placement**, and **GPS validation** menu buttons provide an opt-in research environment. The original static policies, Advanced DCT dynamic policy, published paper benchmarks, and old project settings are preserved. A routable road map is required for the extended engine. Research settings, hospital resource counts, patient overrides, incidents and ambulance capacity are saved in native `.dts` projects. They do not silently alter the original engines.
+The **Research**, **Experiment**, **Placement**, and **GPS validation** menu buttons provide an opt-in research environment. The original static policies and published paper benchmarks are preserved. Dynamic supports multiple-patient transport independently of Research, with the prior behavior at capacity 1. A routable road map is required for the extended engine. Research settings, hospital resource counts, patient overrides, incidents and ambulance capacity are saved in native `.dts` projects. They do not silently alter the original engines.
 
 ### 1. Multi-patient ambulance trips
 
@@ -188,7 +192,7 @@ Research results show an interactive minute slider and play/pause, vehicle phase
 
 ### 5. Experiment and Monte Carlo
 
-Save the Research assumptions first. Use **Experiment** to sweep total fleet size, ambulance capacity, severity, policies and replication seeds. Fleet counts are allocated proportionally to the initial hospital fleets (or evenly if all are zero). Fixed ambulance-ID incidents are ambiguous with a changing total fleet and are rejected. Each configuration is run with common replication seeds; stochastic travel/service draws made during dispatch are policy-dependent, so seed pairing is not identical leg-by-leg. For the original deterministic engines, select **Original dynamic** or **Original static**, capacity 1, and one replication. Static and dynamic horizon semantics differ, so these modes are kept separate.
+Save the Research assumptions first. Use **Experiment** to sweep total fleet size, ambulance capacity, severity, policies and replication seeds. Fleet counts are allocated proportionally to the initial hospital fleets (or evenly if all are zero). Fixed ambulance-ID incidents are ambiguous with a changing total fleet and are rejected. Each configuration is run with common replication seeds; stochastic travel/service draws made during dispatch are policy-dependent, so seed pairing is not identical leg-by-leg. For deterministic comparisons select **Original dynamic** or **Original static** and one replication. Original dynamic supports capacity sweeps; Original static requires capacity 1. Static and dynamic horizon semantics differ, so these modes are kept separate.
 
 The experiment runner is native C++ with up to eight workers. Research batch MILP solves are serialized to avoid concurrent HiGHS scheduler issues; legacy MILP experiments run single-worker. The browser polls progress and may cancel after current runs finish; already completed runs are retained. Up to 10,000 runs per request and 250,000 trajectory sample points. The summary includes mean, sample SD, approximate normal 95% confidence intervals (not reported for a single run), paired survivor-score differences against the first selected policy, final metrics and mean survival trajectories with confidence intervals. Failed runs are surfaced rather than silently treated as zero. Export raw runs, summary CSV, or full JSON (including aggregated trajectories). This is exploratory analysis; use sufficient repetitions and independent validation before drawing research conclusions.
 

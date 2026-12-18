@@ -297,7 +297,7 @@ async function task(action) {
 }
 
 function currentHorizon(){const n=$("horizon").valueAsNumber;return Number.isInteger(n)&&n>=1&&n<=1440?n:240;}
-function currentCapacity(){const n=$("ambulanceCapacity").valueAsNumber;return Number.isSafeInteger(n)&&n>=1?n:1;}
+function currentCapacity(){const n=$("ambulanceCapacity").valueAsNumber;return Number.isSafeInteger(n)&&n>=1&&n<=1000?n:1;}
 function confirmReplace() { return !dirty || confirm("Replace this scenario and its unsaved results?"); }
 
 async function loadMap(raw, name, demo = false) {
@@ -385,7 +385,7 @@ $("projectFile").addEventListener("change", event => {
     const saved = migratePython(JSON.parse(await file.text()));
     saved.horizon ??= 240;
     if (!Object.hasOwn(saved,"ambulance_capacity")) saved.ambulance_capacity=1;
-    if(!Number.isSafeInteger(saved.ambulance_capacity)||saved.ambulance_capacity<1) throw new Error("Invalid ambulance capacity: enter a positive whole number.");
+    if(!Number.isSafeInteger(saved.ambulance_capacity)||saved.ambulance_capacity<1||saved.ambulance_capacity>1000) throw new Error("Invalid ambulance capacity: enter a whole number from 1 to 1000.");
     if (!Number.isInteger(saved.horizon)||saved.horizon<1||saved.horizon>1440) throw new Error("Invalid horizon");
     checkProject(saved);
     outcome = checkOutcome(saved, saved.outcome) ? saved.outcome : null;
@@ -462,9 +462,9 @@ $("horizon").addEventListener("change",()=>{
 });
 $("ambulanceCapacity").addEventListener("change",()=>{
   const n=$("ambulanceCapacity").valueAsNumber;
-  if(!Number.isSafeInteger(n)||n<1){$("ambulanceCapacity").value=project?.ambulance_capacity??1;status("Ambulance Capacity must be a positive whole number.");return;}
+  if(!Number.isSafeInteger(n)||n<1||n>1000){$("ambulanceCapacity").value=project?.ambulance_capacity??1;status("Ambulance Capacity must be a whole number from 1 to 1000.");return;}
   if(project){project.ambulance_capacity=n;dirty=true;}
-  status("Ambulance Capacity set to "+n+". Research mode uses it; original methods still use one patient per trip.");
+  status("Ambulance Capacity set to "+n+". Dynamic and Research use it; static methods remain single-patient.");
 });
 function cdfPlot(container, entries, title){
   container.replaceChildren();
@@ -519,27 +519,39 @@ function renderDynamic(minute){
   const f=replay?.frames[minute];
   if(f){for(const id of f.closed)line(segments[id-1],"#bf1626",6);
 
-    $("dynamicStatus").textContent=`Minute ${f.minute}/${dynProject.horizon} | Admitted ${f.admitted}/${f.total} | Expected survivors ${f.score.toFixed(3)} | Replans ${f.replans} | Fallbacks ${f.fallbacks}`;
+    $("dynamicStatus").textContent=`Minute ${f.minute}/${dynProject.horizon} | Admitted ${f.admitted}/${f.total} | Expected survivors ${f.score.toFixed(3)} | Trips ${f.completed_trips??0} | Replans ${f.replans} | Fallbacks ${f.fallbacks}`;
   }
   const vehicles=f?.vehicles??dynProject.hospitals.flatMap(h=>Array.from({length:h.ambulances},()=>({position:h.position,phase:"idle"})));
-  vehicles.forEach((v,i)=>{const [x,y]=v.position;map.append(svg("rect",{x:x-6,y:y-6,width:12,height:12,fill:phaseStyles[v.phase]?.[0]??phaseStyles.idle[0]}));const l=svg("text",{x:x,y:y+22,"font-size":15,"text-anchor":"middle"});l.textContent=i+1;map.append(l);});
+  vehicles.forEach((v,i)=>{
+    const [x,y]=v.position,cap=v.capacity??dynProject.ambulance_capacity??1,load=v.load??0,assigned=v.assigned??0;
+    const marker=svg("rect",{x:x-6,y:y-6,width:12,height:12,fill:phaseStyles[v.phase]?.[0]??phaseStyles.idle[0]});
+    const tooltip=svg("title",{});tooltip.textContent=`Ambulance ${i+1} · ${load}/${cap} onboard · ${assigned} assigned`+(v.patient_ids?.length?" · Patient IDs "+v.patient_ids.join(", "):"");marker.append(tooltip);map.append(marker);
+    const l=svg("text",{x:x,y:y+22,"font-size":15,"text-anchor":"middle"});l.textContent=`A${i+1} ${load}/${cap}`;map.append(l);
+  });
   dynamicLegend(map);
   $("timeline").value=minute;$("dynamicMinute").textContent=minute;
 }
 function updateLog(){ $("dynamicLog").textContent="Scheduled incidents:\n"+incidents.map(e=>`${e.time}: ${e.kind} ID ${e.id}`).join("\n")+(replay?"\nCompleted replay log:\n"+replay.log.join("\n"):""); }
-async function dynTask(work){if(dynBusy)return;dynBusy=true;const generation=++dynGeneration;stopPlayback();for(const id of ["playDynamic","stepDynamic","resetDynamic","dynamicCdfButton","dynamicPolicy","timeline"])$(id).disabled=true;try{await work(generation);}catch(e){if(generation===dynGeneration)$("dynamicStatus").textContent=e.message;}finally{dynBusy=false;for(const id of ["playDynamic","stepDynamic","resetDynamic","dynamicCdfButton","dynamicPolicy","timeline"])$(id).disabled=false;}}
+async function dynTask(work){if(dynBusy)return;dynBusy=true;const generation=++dynGeneration;stopPlayback();for(const id of ["playDynamic","stepDynamic","resetDynamic","dynamicCdfButton","dynamicPolicy","dynamicCapacity","timeline"])$(id).disabled=true;try{await work(generation);}catch(e){if(generation===dynGeneration)$("dynamicStatus").textContent=e.message;}finally{dynBusy=false;for(const id of ["playDynamic","stepDynamic","resetDynamic","dynamicCdfButton","dynamicPolicy","dynamicCapacity","timeline"])$(id).disabled=false;}}
 async function prepareReplay(){if(replay)return true;let success=false;await dynTask(async generation=>{$("dynamicStatus").textContent="Running dynamic simulation…";let policy=$("dynamicPolicy").value;const result=await api("/api/dynamic",{...dynProject,events:incidents,policy});if(generation!==dynGeneration)return;replay=result[policy];segments=replay.segments;renderDynamic(Number($("timeline").value));updateLog();success=true;});return success;}
-$("dynamic").addEventListener("click",()=>{dynProject=JSON.parse(JSON.stringify(project));incidents=[];replay=null;segments=roadSegments(project.map.roads);$("timeline").max=project.horizon;$("dynamicPolicy").value="Greedy Survival";$("dynamicCdf").replaceChildren();$("dynamicDialog").showModal();renderDynamic(0);updateLog();$("dynamicStatus").textContent="Configure incidents, then Play or compare policies.";});
+$("dynamic").addEventListener("click",()=>{dynProject=JSON.parse(JSON.stringify(project));$("dynamicCapacity").value=dynProject.ambulance_capacity??1;incidents=[];replay=null;segments=roadSegments(project.map.roads);$("timeline").max=project.horizon;$("dynamicPolicy").value="Greedy Survival";$("dynamicCdf").replaceChildren();$("dynamicDialog").showModal();renderDynamic(0);updateLog();$("dynamicStatus").textContent="Configure incidents, then Play or compare policies.";});
 $("closeDynamic").addEventListener("click",()=>{$("dynamicDialog").close();});
 $("dynamicDialog").addEventListener("close",()=>{stopPlayback();++dynGeneration;});
-$("dynamicPolicy").addEventListener("change",()=>{stopPlayback();replay=null;renderDynamic(0);updateLog();$("dynamicStatus").textContent="Policy changed. Play to replay.";});
+$("dynamicPolicy").addEventListener("change",()=>{stopPlayback();replay=null;$("dynamicCdf").replaceChildren();renderDynamic(0);updateLog();$("dynamicStatus").textContent="Policy changed. Play to replay.";});
+$("dynamicCapacity").addEventListener("change",()=>{
+  if(dynBusy||!dynProject)return;
+  const n=$("dynamicCapacity").valueAsNumber;
+  if(!Number.isInteger(n)||n<1||n>1000){$("dynamicCapacity").value=dynProject.ambulance_capacity??1;$("dynamicStatus").textContent="Ambulance Capacity must be a whole number from 1 to 1000.";return;}
+  stopPlayback();dynProject.ambulance_capacity=n;project.ambulance_capacity=n;$("ambulanceCapacity").value=n;dirty=true;
+  replay=null;$("dynamicCdf").replaceChildren();renderDynamic(0);updateLog();$("dynamicStatus").textContent=`Capacity ${n} per ambulance. Play to replay or compare all three policies.`;
+});
 $("playDynamic").addEventListener("click",async()=>{if(tick!==null){stopPlayback();return;}if(!await prepareReplay()||!$("dynamicDialog").open)return;if(Number($("timeline").value)>=dynProject.horizon)renderDynamic(0);$("playDynamic").textContent="Pause";tick=setInterval(()=>{let t=Number($("timeline").value);if(t>=dynProject.horizon){stopPlayback();return;}renderDynamic(t+1);},100);});
 $("stepDynamic").addEventListener("click",async()=>{stopPlayback();if(await prepareReplay())renderDynamic(Math.min(dynProject.horizon,Number($("timeline").value)+1));});
 $("resetDynamic").addEventListener("click",()=>{stopPlayback();renderDynamic(0);});
 $("timeline").addEventListener("input",async()=>{stopPlayback();let t=Number($("timeline").value);if(await prepareReplay())renderDynamic(t);});
 $("incidentForm").addEventListener("submit",event=>{event.preventDefault();if(dynBusy)return;stopPlayback();const kind=$("incidentKind").value;const e={kind,time:$("incidentTime").valueAsNumber,id:$("incidentId").valueAsNumber,duration:$("incidentDuration").valueAsNumber,immediate:$("incidentImmediate").valueAsNumber,delayed:$("incidentDelayed").valueAsNumber,injury:$("incidentInjury").valueAsNumber};const max=kind==="close"?segments.length:kind==="discover"?dynProject.ccps.length:dynProject.hospitals.reduce((s,h)=>s+h.ambulances,0);if(e.time<Number($("timeline").value)||e.time>dynProject.horizon||!Number.isInteger(e.id)||e.id<1||e.id>max||(kind==="discover"&&(!Number.isInteger(e.immediate)||!Number.isInteger(e.delayed)||e.immediate<0||e.delayed<0||e.injury<0||e.injury>e.time))||(kind!=="discover"&&e.duration<=0)){ $("dynamicStatus").textContent="Invalid incident: check time, ID and values.";return;}incidents.push(e);replay=null;$("dynamicCdf").replaceChildren();updateLog();$("dynamicStatus").textContent="Incident saved. Play to replay with the updated schedule.";});
 $("dynamicMap").addEventListener("click",event=>{if(!segments.length||event.target.closest("[data-legend]"))return;const p=new DOMPoint(event.clientX,event.clientY).matrixTransform($("dynamicMap").getScreenCTM().inverse());let best=Infinity,id=0;segments.forEach(([a,b],i)=>{let dx=b[0]-a[0],dy=b[1]-a[1];let t=Math.max(0,Math.min(1,((p.x-a[0])*dx+(p.y-a[1])*dy)/(dx*dx+dy*dy)));let distance=Math.hypot(p.x-a[0]-t*dx,p.y-a[1]-t*dy);if(distance<best){best=distance;id=i+1;}});$("incidentKind").value="close";$("incidentId").value=id;});
-$("dynamicCdfButton").addEventListener("click",()=>dynTask(async generation=>{$("dynamicStatus").textContent="Comparing all three policies…";const r=await api("/api/dynamic",{...dynProject,events:incidents,policy:"All"});if(generation!==dynGeneration)return;const rows=Object.entries(r);cdfPlot($("dynamicCdf"),rows.map(([name,row])=>[name,row.probabilities]),"Dynamic survival CDF — not admitted by horizon = 0%");$("dynamicStatus").textContent=rows.map(([name,row])=>`${name}: ${row.final.admitted}/${row.final.total} admitted, ${row.final.score.toFixed(3)} expected survivors${row.final.fallbacks?" (fallbacks "+row.final.fallbacks+")":""}`).join(" | ");}));
+$("dynamicCdfButton").addEventListener("click",()=>dynTask(async generation=>{$("dynamicStatus").textContent="Comparing all three policies…";const r=await api("/api/dynamic",{...dynProject,events:incidents,policy:"All"});if(generation!==dynGeneration)return;const rows=Object.entries(r);cdfPlot($("dynamicCdf"),rows.map(([name,row])=>[name,row.probabilities]),`Dynamic survival CDF — capacity ${dynProject.ambulance_capacity??1}, not admitted by horizon = 0%`);$("dynamicStatus").textContent=rows.map(([name,row])=>`${name}: ${row.final.admitted}/${row.final.total} admitted, ${row.final.score.toFixed(3)} expected survivors${row.final.fallbacks?" (fallbacks "+row.final.fallbacks+")":""}`).join(" | ");}));
 
 // Native C++ provides the reference model data. The browser only renders it.
 let patientData=null, patientView=null, patientGeneration=0;
@@ -712,7 +724,8 @@ const experimentPolicies={research:["Greedy Survival","Immediate-first","Earlies
 function initExperimentPolicies(){
   const mode=$("eMode").value,el=$("ePolicies");el.replaceChildren();
   for(const p of experimentPolicies[mode]){const l=document.createElement("label"),c=document.createElement("input");l.className="inline-check";c.type="checkbox";c.value=p;c.checked=mode!=="research"||p!=="Earliest Arrival";l.append(c,document.createTextNode(p));el.append(l);}
-  if(mode!=="research"){$("eCaps").value="1";$("eReps").value=1;}else{$("eCaps").value=String(project.ambulance_capacity??1);}
+  if(mode!=="research")$("eReps").value=1;
+  $("eCaps").value=mode==="legacy_static"?"1":String(project.ambulance_capacity??1);
   updateExperimentCount();
 }
 function sweepList(id,min,max){const x=$(id).value.trim();if(!x)return undefined;const v=x.split(",").map(s=>Number(s.trim()));if(v.some(n=>!Number.isInteger(n)||n<min||n>max))throw new Error("Invalid sweep: "+id);return [...new Set(v)];}

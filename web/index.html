@@ -43,8 +43,8 @@
         </label>
         <ul id="locations"></ul>
         <label>Simulation horizon (min)<input id="horizon" type="number" min="1" max="1440" value="240"></label>
-        <label>Ambulance Capacity<input id="ambulanceCapacity" type="number" min="1" step="1" value="1" required>
-          <small>Used by Research mode · original DCT methods remain single-patient</small>
+        <label>Ambulance Capacity<input id="ambulanceCapacity" type="number" min="1" max="1000" step="1" value="1" required>
+          <small>Used in Dynamic and Research · static methods remain single-patient</small>
         </label>
         <label>Dispatch method
           <select id="method"><option>DCT</option><option>Immediate-first</option><option>Reinforcement Learning</option><option>Earliest Arrival</option><option>Greedy Survival</option></select>
@@ -62,7 +62,7 @@
   </main>
   <dialog id="researchDialog" class="research-dialog">
     <div class="map-heading"><h2>Research simulation</h2><button id="closeResearch">Close</button></div>
-    <p class="note">Extended event simulation. Original static and dynamic methods are unchanged. Research Batch MILP is a current-dispatch batch matching optimizer, not the original full-horizon DCT.</p>
+    <p class="note">Extended event simulation with hospital queues and stochastic settings. Research Batch MILP is a current-dispatch batch matching optimizer, distinct from Advanced DCT in Dynamic.</p>
     <form id="researchForm">
     <div class="research-grid">
       <label>Policy<select id="researchPolicy"><option>Greedy Survival</option><option>Immediate-first</option><option>Earliest Arrival</option><option>Batch MILP</option></select></label>
@@ -144,7 +144,7 @@
       <label>Severity values (1 high, 2 moderate, 3 low)<input id="eCurves" value="2"></label>
     </div>
     <div id="ePolicies" class="toolbar"></div>
-    <p id="eCount" class="note"></p><p class="note">Research mode uses saved Research settings and common replication seeds. Set stochastic parameters there before executing Monte Carlo. Original engines are deterministic; use 1 repetition and capacity 1.</p>
+    <p id="eCount" class="note"></p><p class="note">Research mode uses saved Research settings and common replication seeds. Set stochastic parameters there before executing Monte Carlo. Original engines are deterministic; use 1 repetition. Original static requires capacity 1; Dynamic supports capacity sweeps.</p>
     <div class="toolbar"><button id="eRun" type="submit" class="primary">Run experiment</button><button id="eCancel" type="button" disabled>Cancel after current runs</button><progress id="eProgress" max="1" value="0"></progress></div></form>
     <p id="eStatus" role="status"></p>
     <section id="eResult" hidden><div class="toolbar"><button id="eCsv">Export runs CSV</button><button id="eSummaryCsv">Export summary CSV</button><button id="eJson">Export full JSON</button></div>
@@ -185,6 +185,7 @@
     <svg id="dynamicMap" viewBox="0 0 1715 810" aria-label="Dynamic map"></svg>
     <div class="toolbar">
       <button id="playDynamic">Play</button><button id="stepDynamic">Step</button><button id="resetDynamic">Reset</button>
+      <label>Ambulance Capacity <input id="dynamicCapacity" type="number" min="1" max="1000" step="1" value="1"></label>
       <label>Policy <select id="dynamicPolicy"><option>Greedy Survival</option><option>Advanced DCT</option><option>Immediate-first</option></select></label>
       <button id="dynamicCdfButton">Survival CDF</button>
     </div>
