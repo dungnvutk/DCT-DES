@@ -61,6 +61,13 @@ void serve(const std::filesystem::path& web,int port) {
     server.Post("/api/run",api(dts::runScenario,port));
     server.Post("/api/patient-model",api(dts::patientModels,port));
     server.Post("/api/dynamic",api(dts::runDynamic,port));
+    server.Post("/api/research",api(dts::runResearch,port));
+    server.Post("/api/experiments",api(dts::runExperiments,port));
+    server.Post("/api/experiment-start",api(dts::startExperiment,port));
+    server.Post("/api/experiment-status",api(dts::experimentStatus,port));
+    server.Post("/api/experiment-cancel",api(dts::cancelExperiment,port));
+    server.Post("/api/placement",api(dts::optimizePlacement,port));
+    server.Post("/api/gps-validation",api(dts::validateGps,port));
     server.Post("/api/xml",api([](const dts::Json& v){return dts::importOsmXml(dts::string(v));},port));
     if (!server.bind_to_port("127.0.0.1",port)) throw std::runtime_error("Could not bind the local server port.");
     std::cout<<"Open http://127.0.0.1:"<<port<<" in a browser. Press Ctrl+C to stop."<<std::endl;
@@ -77,6 +84,14 @@ int main(int argc,char** argv) {
             std::cout<<(ext==".xml"||ext==".osm"?dts::importOsmXml(raw):dts::importMap(dts::parse(raw))).serialize()<<'\n';
         } else if (argc==3 && std::string(argv[1])=="--dynamic")
             std::cout<<dts::runDynamic(dts::readJson(argv[2])).serialize()<<'\n';
+        else if (argc==3 && std::string(argv[1])=="--research")
+            std::cout<<dts::runResearch(dts::readJson(argv[2])).serialize()<<'\n';
+        else if (argc==3 && std::string(argv[1])=="--experiment")
+            std::cout<<dts::runExperiments(dts::readJson(argv[2])).serialize()<<'\n';
+        else if (argc==3 && std::string(argv[1])=="--placement")
+            std::cout<<dts::optimizePlacement(dts::readJson(argv[2])).serialize()<<'\n';
+        else if (argc==3 && std::string(argv[1])=="--gps-validation")
+            std::cout<<dts::validateGps(dts::readJson(argv[2])).serialize()<<'\n';
         else if (argc==3 && std::string(argv[1])=="--run")
             std::cout<<dts::runScenario(dts::readJson(argv[2])).serialize()<<'\n';
         else if (argc==1 || (argc>=2 && argc<=4 && std::string(argv[1])=="--serve")) {
@@ -86,7 +101,7 @@ int main(int argc,char** argv) {
             if (port<1024||port>65535) throw std::runtime_error("Port must be between 1024 and 65535.");
             serve(web,port);
         } else {
-            std::cerr<<"Usage: digital_twin [--serve [web-directory [port]] | --map input.geojson|input.xml | --run scenario.dts | --dynamic scenario.json | --verify-paper]\n";
+            std::cerr<<"Usage: digital_twin [--serve [web-directory [port]] | --map input.geojson|input.xml | --run scenario.dts | --dynamic scenario.json | --research scenario.json | --experiment request.json | --placement request.json | --gps-validation request.json | --verify-paper]\n";
             return 2;
         }
     } catch (const std::exception& error) {

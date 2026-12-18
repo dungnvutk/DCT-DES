@@ -238,10 +238,11 @@ struct Engine {
 }
 Json runDynamic(const Json& s){
     auto policy=string(required(s,"policy"));if(policy!="Greedy Survival"&&policy!="Advanced DCT"&&policy!="Immediate-first"&&policy!="All")throw std::runtime_error("Unknown dynamic policy");
+    const bool frames=policy!="All"&&!(s.contains("summary_only")&&required(s,"summary_only").is<bool>()&&required(s,"summary_only").get<bool>());
     Object results;
-    if(policy=="All"||policy=="Greedy Survival"){Engine e(s,false);results.emplace("Greedy Survival",e.result(policy!="All"));}
-    if(policy=="All"||policy=="Advanced DCT"){Engine e(s,true);results.emplace("Advanced DCT",e.result(policy!="All"));}
-    if(policy=="All"||policy=="Immediate-first"){Engine e(s,false,true);results.emplace("Immediate-first",e.result(policy!="All"));}
+    if(policy=="All"||policy=="Greedy Survival"){Engine e(s,false);results.emplace("Greedy Survival",e.result(frames));}
+    if(policy=="All"||policy=="Advanced DCT"){Engine e(s,true);results.emplace("Advanced DCT",e.result(frames));}
+    if(policy=="All"||policy=="Immediate-first"){Engine e(s,false,true);results.emplace("Immediate-first",e.result(frames));}
     return Json(results);
 }
 }
