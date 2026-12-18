@@ -63,16 +63,16 @@ struct Milp {
     }
 };
 struct Engine {
-    int horizon,curve;bool advanced,dirty=true,fallback=false; int replans=0,fallbacks=0,seq=0;
+    int horizon,curve;bool advanced,immediate,dirty=true,fallback=false; int replans=0,fallbacks=0,seq=0;
     double time=0,scale;std::vector<Line> segments,open;
     std::vector<int> closed,beds;std::vector<Point> sites,hospitals;std::vector<Patient> patients;std::vector<Vehicle> vehicles;
     std::vector<std::deque<Action>> plan;
     std::priority_queue<Entry,std::vector<Entry>,Later> queue;
     std::map<std::pair<Point,Point>,std::optional<Route>> cache;
     Array log;
-    Engine(const Json&s,bool adv):advanced(adv) {
+    Engine(const Json&s,bool adv,bool imm=false):advanced(adv),immediate(imm) {
         horizon=s.contains("horizon")?integer(required(s,"horizon"),1,1440):Horizon;
-        curve=integer(required(s,"curve"),1,3);
+        curve=(s.contains("curve")?integer(required(s,"curve"),1,3):DefaultCurve);
         const auto&m=required(s,"map");scale=number(required(m,"scale"),1e-6,40);
         std::set<std::pair<Point,Point>> seen;
         for(auto& r:array(required(m,"roads"))){Line line;for(auto&p:array(r))line.push_back(point(p,Width,Height));
@@ -116,7 +116,7 @@ struct Engine {
             std::tuple<double,double,int,int> best={inf,inf,-1,-1};std::optional<Route> path;
             for(int p=0;p<int(patients.size());++p){auto&patient=patients[p];if(patient.state!=State::Waiting)continue;auto r=route(v.position,sites[patient.site]);if(!r)continue;
                 for(int h=0;h<int(hospitals.size());++h)if(beds[h]>0){auto onward=route(sites[patient.site],hospitals[h]);if(!onward)continue;double at=time+dt(*r)+dt(*onward);
-                    auto key=std::tuple{-survival(curve,patient.triage,at-patient.injury),at,p,h};if(key<best){best=key;path=r;}}}
+                    auto key=std::tuple{immediate?double(patient.triage):-survival(curve,patient.triage,at-patient.injury),at,p,h};if(key<best){best=key;path=r;}}}
             if(path){auto[score,at,p,h]=best;patients[p].state=State::Reserved;--beds[h];v.patient=p;v.hospital=h;double duration=dt(*path);drive(i,Phase::Pickup,std::move(*path),duration);}
         }
     }
@@ -197,7 +197,8 @@ struct Engine {
     void run(double until){if(!queue.empty()&&std::get<0>(queue.top())==time)step();else dispatch();while(!queue.empty()&&std::get<0>(queue.top())<=until)step();advance(until);}
     double probability(const Patient&p)const{return p.arrival>=0?survival(curve,p.triage,p.arrival-p.injury):0;}
     Json frame()const{Array positions,blocked;int admitted=0;double score=0;
-        for(auto&v:vehicles)positions.emplace_back(Object{{"position",xy(v.position)},{"failed",Json(v.phase==Phase::Failed)}});
+        for(auto&v:vehicles)positions.emplace_back(Object{{"position",xy(v.position)},{"failed",Json(v.phase==Phase::Failed)},
+            {"phase",Json(std::array<const char*,5>{"idle","pickup","delivery","failed","stranded"}[static_cast<int>(v.phase)])}});
         for(size_t i=0;i<closed.size();++i)if(closed[i])blocked.emplace_back(num(i+1));
         for(auto&p:patients){admitted+=p.arrival>=0;score+=probability(p);}
         return Json(Object{{"minute",num(time)},{"vehicles",Json(positions)},{"closed",Json(blocked)},{"admitted",num(admitted)},{"total",num(patients.size())},{"score",num(score)},{"replans",num(replans)},{"fallbacks",num(fallbacks)}});
@@ -213,10 +214,11 @@ struct Engine {
 };
 }
 Json runDynamic(const Json& s){
-    auto policy=string(required(s,"policy"));if(policy!="Greedy Survival"&&policy!="Advanced DCT"&&policy!="All")throw std::runtime_error("Unknown dynamic policy");
+    auto policy=string(required(s,"policy"));if(policy!="Greedy Survival"&&policy!="Advanced DCT"&&policy!="Immediate-first"&&policy!="All")throw std::runtime_error("Unknown dynamic policy");
     Object results;
     if(policy=="All"||policy=="Greedy Survival"){Engine e(s,false);results.emplace("Greedy Survival",e.result(policy!="All"));}
     if(policy=="All"||policy=="Advanced DCT"){Engine e(s,true);results.emplace("Advanced DCT",e.result(policy!="All"));}
+    if(policy=="All"||policy=="Immediate-first"){Engine e(s,false,true);results.emplace("Immediate-first",e.result(policy!="All"));}
     return Json(results);
 }
 }

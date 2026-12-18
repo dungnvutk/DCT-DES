@@ -37,7 +37,7 @@ Json runScenario(const Json& scenario) {
     }
     if (roads.empty()&&!paper) throw std::runtime_error("This map contains no road lines.");
     Inputs inputs;
-    inputs.curve=integer(required(scenario,"curve"),1,3);
+    inputs.curve=(scenario.contains("curve")?integer(required(scenario,"curve"),1,3):DefaultCurve);
     if (scenario.contains("horizon")) inputs.horizon=integer(required(scenario,"horizon"),1,1440);
     std::vector<Point> sites,hospitals;
     const auto& ccpData=array(required(scenario,"ccps"));

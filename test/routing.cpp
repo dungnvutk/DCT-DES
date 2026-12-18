@@ -48,6 +48,11 @@ void scenarioTest() {
     check(required(result,"unreachable").get<double>()==1,"Unreachable pair was not reported");
     check(required(result,"errors").get<Object>().empty(),"A method failed");
     const auto& results=required(result,"results");
+    auto capacityTask=task;
+    capacityTask.get<Object>()["ambulance_capacity"]=Json(3.0);
+    capacityTask.get<Object>()["method"]=Json("DCT");
+    const auto capacityResult=runScenario(capacityTask);
+    check(required(required(required(capacityResult,"results"),"DCT"),"trips")==required(required(results,"DCT"),"trips"),"Saved capacity changed the single-patient DCT schedule");
     for (const auto* method : Methods) {
         const auto& trips=array(required(required(results,method),"trips"));
         check(trips.size()==2,"A method wrongly served the unreachable site");

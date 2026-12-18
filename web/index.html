@@ -15,6 +15,12 @@
       <button id="demo">Road demo</button><button id="paperDemo">Thessaloniki example</button>
       <button id="openProject">Open project</button><input id="projectFile" type="file" accept=".dts,.json" hidden>
       <button id="save" disabled>Save project</button>
+      <select id="patientMenu" aria-label="Patient">
+        <option value="" selected>Patient</option>
+        <option value="dct">DCT Survival Model</option>
+        <option value="weibull">Weibull Survival Model (Sun et al.)</option>
+        <option value="sacco">Sacco RPM Survival Model</option>
+      </select>
     </nav>
   </header>
   <main>
@@ -29,10 +35,13 @@
       <aside class="panel">
         <h2>Scenario</h2>
         <label>Survival curve
-          <select id="curve"><option value="1">High severity</option><option value="2">Moderate severity</option><option value="3">Low severity</option></select>
+          <select id="curve"><option value="1">High severity</option><option value="2" selected>Moderate severity</option><option value="3">Low severity</option></select>
         </label>
         <ul id="locations"></ul>
         <label>Simulation horizon (min)<input id="horizon" type="number" min="1" max="1440" value="240"></label>
+        <label>Ambulance Capacity<input id="ambulanceCapacity" type="number" min="1" step="1" value="1" required>
+          <small>Saved only · simulation uses 1 patient per trip</small>
+        </label>
         <label>Dispatch method
           <select id="method"><option>DCT</option><option>Immediate-first</option><option>Reinforcement Learning</option><option>Earliest Arrival</option><option>Greedy Survival</option></select>
         </label>
@@ -47,12 +56,22 @@
       <div class="scroll trips"><table id="trips"><thead><tr><th>Ambulance</th><th>CCP</th><th>Priority</th><th>Hospital</th><th>Pickup (min)</th><th>Arrival (min)</th><th>Survival</th></tr></thead><tbody></tbody></table></div>
     </section>
   </main>
+  <dialog id="patientDialog" class="patient-dialog">
+    <div class="map-heading"><h2 id="patientTitle">Patient survival model</h2><button id="closePatient">Close</button></div>
+    <p id="patientNote" role="status"></p>
+    <div class="toolbar">
+      <button id="patientZoomIn">Zoom in</button><button id="patientZoomOut">Zoom out</button>
+      <button id="patientLeft">Pan left</button><button id="patientRight">Pan right</button>
+      <button id="patientReset">Reset view</button><button id="patientExport">Export SVG</button>
+    </div>
+    <div id="patientChart"></div>
+  </dialog>
   <dialog id="dynamicDialog" class="dynamic-dialog">
     <div class="map-heading"><h2>Dynamic evacuation</h2><button id="closeDynamic">Close</button></div>
     <svg id="dynamicMap" viewBox="0 0 1715 810" aria-label="Dynamic map"></svg>
     <div class="toolbar">
       <button id="playDynamic">Play</button><button id="stepDynamic">Step</button><button id="resetDynamic">Reset</button>
-      <label>Policy <select id="dynamicPolicy"><option>Greedy Survival</option><option>Advanced DCT</option></select></label>
+      <label>Policy <select id="dynamicPolicy"><option>Greedy Survival</option><option>Advanced DCT</option><option>Immediate-first</option></select></label>
       <button id="dynamicCdfButton">Survival CDF</button>
     </div>
     <label>Minute <span id="dynamicMinute">0</span><input id="timeline" type="range" min="0" max="240" value="0"></label>

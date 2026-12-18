@@ -59,6 +59,7 @@ void serve(const std::filesystem::path& web,int port) {
     }
     server.Post("/api/map",api(dts::importMap,port));
     server.Post("/api/run",api(dts::runScenario,port));
+    server.Post("/api/patient-model",api(dts::patientModels,port));
     server.Post("/api/dynamic",api(dts::runDynamic,port));
     server.Post("/api/xml",api([](const dts::Json& v){return dts::importOsmXml(dts::string(v));},port));
     if (!server.bind_to_port("127.0.0.1",port)) throw std::runtime_error("Could not bind the local server port.");

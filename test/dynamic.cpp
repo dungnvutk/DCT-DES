@@ -15,7 +15,7 @@ int main(){
     check(rejected,"Missing node accepted");
     const char* data=R"({"map":{"scale":0.1,"roads":[[[0,0],[10,0]],[[0,0],[0,10],[10,10],[10,0]]]},"horizon":30,"curve":3,"ccps":[{"position":[10,0],"immediate":1,"delayed":1}],"hospitals":[{"position":[0,0],"ambulances":1,"capacity":3}],"policy":"All","events":[{"kind":"close","time":0,"id":1,"duration":3},{"kind":"discover","time":2,"id":1,"injury":1,"immediate":1,"delayed":1},{"kind":"failure","time":4,"id":1,"duration":2}]})";
     auto scenario=parse(data);auto results=runDynamic(scenario);
-    for(auto name:{"Greedy Survival","Advanced DCT"}){
+    for(auto name:{"Greedy Survival","Advanced DCT","Immediate-first"}){
         const auto& row=required(results,name);const auto& final=required(row,"final");
         const auto& probabilities=array(required(row,"probabilities"));
         check(probabilities.size()==4,"Discovered patients missing");
@@ -31,7 +31,17 @@ int main(){
     scenario.get<Object>()["horizon"]=Json(1.0);scenario.get<Object>()["events"]=Json(Array{});
     scenario.get<Object>()["policy"]=Json("All");
     auto shortRun=runDynamic(scenario);
-    for(auto name:{"Greedy Survival","Advanced DCT"})check(required(required(required(shortRun,name),"final"),"admitted").get<double>()==0,"Early horizon includes late admission");
-    std::cout<<"OSM XML, dynamic incidents, both policies, playback, CDF probabilities and horizon passed.\n";
+    for(auto name:{"Greedy Survival","Advanced DCT","Immediate-first"})check(required(required(required(shortRun,name),"final"),"admitted").get<double>()==0,"Early horizon includes late admission");
+    auto priority=parse(R"({"map":{"scale":0.1,"roads":[[[0,0],[10,0]]]},"horizon":4,"ccps":[{"position":[10,0],"immediate":1,"delayed":1}],"hospitals":[{"position":[0,0],"ambulances":1,"capacity":1}],"policy":"All","ambulance_capacity":3})");
+    auto comparison=runDynamic(priority);
+    const auto& pf=array(required(required(comparison,"Immediate-first"),"probabilities"));
+    check(pf[0].get<double>()>0 && pf[1].get<double>()==0,"Immediate-first did not prioritize immediate patient or capacity affected trips");
+    priority.get<Object>()["policy"]=Json("Immediate-first");
+    auto playback=runDynamic(priority);
+    const auto& frames=array(required(required(playback,"Immediate-first"),"frames"));
+    check(string(required(array(required(frames[1],"vehicles"))[0],"phase"))=="pickup","Pickup phase missing");
+    check(string(required(array(required(frames[2],"vehicles"))[0],"phase"))=="delivery","Delivery phase missing");
+    check(string(required(array(required(frames[4],"vehicles"))[0],"phase"))=="idle","Idle phase missing");
+    std::cout<<"OSM XML, dynamic incidents, all three policies, playback, CDF probabilities and horizon passed.\n";
   }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }
