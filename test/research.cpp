@@ -4,6 +4,7 @@
 #include <stdexcept>
 #include <thread>
 #include <chrono>
+#include <set>
 
 using namespace dts;
 namespace {
@@ -88,6 +89,78 @@ void stochasticPatientTest(){
     auto mixed=runResearch(p);check(string(required(array(required(mixed,"patients"))[0],"model"))=="stochastic","Stochastic patient override ignored");
     check(string(required(array(required(mixed,"patients"))[1],"model"))=="dct","Non-overridden patient model changed");
 }
+// Cross-engine incident regression: all dispatch policies use the same
+// explicit exogenous incident schedule; replay and no-playback must agree.
+void extendedIncidents(){
+    const auto initial=parse(R"({"map":{"scale":0.1,"roads":[[[0,0],[10,0],[20,0]]]},"horizon":30,"curve":2,"ambulance_capacity":2,"ccps":[{"position":[10,0],"immediate":0,"delayed":2}],"hospitals":[{"position":[0,0],"ambulances":1,"capacity":4}],"research":{"hospital_resources":false,"loading_minutes":0,"unloading_minutes":0,"triage_minutes":0,"speed_kmh":35},"playback":true})");
+    auto run=[&](Json p,bool researchMode,const char* name){
+        p.get<Object>()["policy"]=Json(name);
+        if(researchMode)return runResearch(p);
+        auto r=runDynamic(p);return Json(required(r,name));
+    };
+    auto frame=[](const Json& r,int minute)->const Json&{return array(required(r,"frames"))[minute];};
+    auto uniquePatients=[](const Json& r,bool researchMode){
+        for(auto& f:array(required(r,"frames"))){
+            std::set<double> ids;
+            for(auto& v:array(required(f,"vehicles"))){
+                auto& ps=array(required(v,researchMode?"patients":"patient_ids"));check(ps.size()<=2,"Incident exceeded vehicle capacity");
+                for(auto& id:ps)check(ids.insert(id.get<double>()).second,"Duplicate incident patient assignment");
+            }
+        }
+    };
+    for(bool mode:{false,true})for(const char* policy:mode?std::array<const char*,4>{"Greedy Survival","Immediate-first","Earliest Arrival","Batch MILP"}:std::array<const char*,4>{"Greedy Survival","Immediate-first","Advanced DCT","Reinforcement Learning"}){
+        auto p=initial;auto& o=p.get<Object>();
+        o["events"]=parse(R"([{"kind":"failure","id":1,"time":2.5,"duration":20},{"kind":"reinforce","id":1,"time":3,"ambulances":1},{"kind":"transfer","id":1,"rescue_id":2,"time":3.1,"duration":1}])");
+        auto rescue=run(p,mode,policy);auto& final=required(rescue,"final");
+        check(val(final,"admitted")==2&&val(final,"transfers")==1,"Rescue did not deliver entire onboard batch");
+        check(array(required(frame(rescue,2),"vehicles")).size()==1&&array(required(frame(rescue,3),"vehicles")).size()==2,"Reinforcement activated before its incident time");
+        uniquePatients(rescue,mode);
+        if(mode)for(auto& row:array(required(rescue,"patients")))check(val(row,"ambulance")==2,"Transferred patient not assigned to rescuer");
+        o["playback"]=Json(false);o["summary_only"]=Json(true);
+        auto noFrames=run(p,mode,policy);check(required(noFrames,"probabilities")==required(rescue,"probabilities"),"Rescue replay and summary differ");
+        o["playback"]=Json(true);o["summary_only"]=Json(false);
+        // Repair before transfer completes cancels rescue without losing patients.
+        o["events"]=parse(R"([{"kind":"failure","id":1,"time":2.5,"duration":2},{"kind":"reinforce","id":1,"time":3,"ambulances":1},{"kind":"transfer","id":1,"rescue_id":2,"time":3.1,"duration":5}])");
+        auto repaired=run(p,mode,policy);check(val(required(repaired,"final"),"admitted")==2&&val(required(repaired,"final"),"transfers")==0,"Repair did not safely cancel transfer");uniquePatients(repaired,mode);
+        o["hospitals"]=parse(R"([{"position":[0,0],"ambulances":1,"capacity":4},{"position":[20,0],"ambulances":0,"capacity":4}])");
+        o["events"]=parse(R"([{"kind":"shutdown","id":1,"time":2.5,"duration":20}])");
+        auto shutdown=run(p,mode,policy);check(val(required(shutdown,"final"),"admitted")==2,"Shutdown prevented feasible diversion");
+        if(mode){check(required(array(required(frame(shutdown,3),"hospitals"))[0],"shutdown").get<bool>(),"Hospital shutdown not visible");for(auto& row:array(required(shutdown,"patients")))check(val(row,"hospital")==2,"Patient admitted to closed hospital");}
+        else check(required(frame(shutdown,3),"closed_hospitals")==parse("[1]"),"Dynamic hospital shutdown not visible");
+        uniquePatients(shutdown,mode);
+        o["hospitals"]=required(initial,"hospitals");
+        o["events"]=parse(R"([{"kind":"shutdown","id":1,"time":2.5,"duration":8},{"kind":"shutdown","id":1,"time":3,"duration":4}])");
+        auto hold=run(p,mode,policy);check(val(frame(hold,9),"admitted")==0&&val(required(hold,"final"),"admitted")==2,"Closed hospital admitted early or patients not held until reopening");
+        uniquePatients(hold,mode);
+        o["events"]=parse(R"([{"kind":"slow","id":1,"time":0,"duration":8,"speed_factor":0.5},{"kind":"slow","id":1,"time":2,"duration":3,"speed_factor":0.3}])");
+        auto slow=run(p,mode,policy);
+        check(required(frame(slow,1),"slowdowns")==parse("[[1,0.5]]")&&required(frame(slow,3),"slowdowns")==parse("[[1,0.3]]")&&required(frame(slow,5),"slowdowns")==parse("[[1,0.5]]")&&array(required(frame(slow,8),"slowdowns")).empty(),"Overlapping slowdown restore incorrect");
+        check(val(frame(slow,4),"admitted")==0&&val(required(slow,"final"),"admitted")==2,"Road speed restriction not applied");uniquePatients(slow,mode);
+        o["events"]=parse(R"([{"kind":"communication","time":0,"duration":5},{"kind":"new_ccp","time":2,"position":[20,0],"immediate":0,"delayed":1,"injury":1},{"kind":"reinforce","id":1,"time":3,"ambulances":1},{"kind":"deteriorate","id":3,"time":4},{"kind":"fuel","id":1,"time":4,"duration":5}])");
+        auto mixed=run(p,mode,policy);
+        check(required(frame(mixed,0),"communication_down").get<bool>()&&!required(frame(mixed,5),"communication_down").get<bool>(),"Communication outage/restoration missing");
+        check(array(required(frame(mixed,3),"ccps")).size()==2&&array(required(frame(mixed,3),"vehicles")).size()==2,"New CCP/fleet not added");
+        for(auto& v:array(required(frame(mixed,4),"vehicles")))check(string(required(v,"phase"))=="idle"||string(required(v,"phase"))=="refueling","Dispatched during communication outage");
+        check(string(required(array(required(frame(mixed,6),"vehicles"))[0],"phase"))=="refueling","Fuel pause not visible");
+        check(val(required(mixed,"final"),"admitted")==3&&val(required(mixed,"final"),"deteriorations")==1,"New CCP and deterioration not processed");uniquePatients(mixed,mode);
+        if(mode){auto& last=array(required(mixed,"patients"))[2];check(string(required(last,"triage"))=="Immediate","Deterioration not reflected in patient history");}
+        if(!mode){o["policy"]=Json("All");auto all=runDynamic(p);check(required(required(all,policy),"probabilities")==required(mixed,"probabilities"),"New incident comparison and playback differ");}
+    }
+    auto resource=initial;auto& o=resource.get<Object>();auto& c=cfg(resource);c["hospital_resources"]=Json(true);c["treatment_minutes"]=n(2);c["recovery_minutes"]=n(1);
+    o["policy"]=Json("Greedy Survival");o["ccps"]=parse(R"([{"position":[10,0],"immediate":2,"delayed":0}])");
+    o["hospitals"]=parse(R"([{"position":[0,0],"ambulances":1,"capacity":4,"medical_teams":2,"operating_rooms":2}])");
+    o["events"]=parse(R"([{"kind":"resources","id":1,"time":0,"duration":8,"teams_lost":2,"ors_lost":1},{"kind":"resources","id":1,"time":2,"duration":3,"teams_lost":1,"ors_lost":1}])");
+    auto shortage=runResearch(resource);
+    auto h=[&](int t)->const Json&{return array(required(frame(shortage,t),"hospitals"))[0];};
+    check(val(h(3),"teams")==0&&val(h(3),"ors")==0&&val(h(6),"teams")==0&&val(h(6),"ors")==1&&val(h(8),"teams")==2,"Overlapping resource losses not restored");
+    check(val(frame(shortage,7),"treated")==0&&val(required(shortage,"final"),"treated")==2,"Medical shortage did not delay treatment");
+    // Validate impossible IDs, range and resources-mode restrictions.
+    for(const char* events:{R"([{"kind":"slow","id":1,"time":0,"duration":3,"speed_factor":0}])",R"([{"kind":"failure","id":9,"time":1,"duration":2}])",R"([{"kind":"transfer","id":1,"rescue_id":1,"time":1,"duration":2}])"}){
+        auto p=initial;p.get<Object>()["events"]=parse(events);
+        for(bool mode:{false,true}){bool rejected=false;try{run(p,mode,"Greedy Survival");}catch(...){rejected=true;}check(rejected,"Invalid incident accepted");}
+    }
+    bool rejected=false;try{run(resource,false,"Greedy Survival");}catch(...){rejected=true;}check(rejected,"Dynamic accepted resource shortage");
+}
 void researchTools(){
     auto p=base();cfg(p)["speed_cv"]=n(.2);auto spec=experiment(p);
     auto r=runExperiments(spec);check(val(r,"count")==12&&val(r,"failed")==0&&array(required(r,"summary")).size()==4,"Experiment sweep mismatch");
@@ -108,4 +181,4 @@ void researchTools(){
     check(val(array(required(gps,"rows"))[0],"mean_cross_track_km")==0,"On-route GPS points have nonzero cross-track error");
 }
 }
-int main(){try{routeTest();batchTest();incidentTest();disturbances();stochasticPatientTest();researchTools();std::cout<<"Research batches, queues, incident tracking, stochastic runs, experiments, placement and GPS validation passed.\n";}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{routeTest();batchTest();incidentTest();disturbances();stochasticPatientTest();extendedIncidents();researchTools();std::cout<<"Research batches, queues, all extended incidents, stochastic runs, experiments, placement and GPS validation passed.\n";}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

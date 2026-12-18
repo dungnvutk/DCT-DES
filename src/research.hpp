@@ -1,5 +1,6 @@
 #pragma once
 #include "engine.hpp"
+#include "incidents.hpp"
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -22,10 +23,12 @@ struct RoadMap {
     std::vector<Line> segments;
     std::vector<double> speeds;
     std::vector<int> closed;
+    incidents::Slowdowns slowdowns;
     std::optional<RoadNetwork> network;
     std::map<std::pair<Point,Point>,std::optional<Route>> cache;
     RoadMap(const Json& project);
     void change(int id,int delta);
+    void changeSpeed(int id,double fraction,bool add);
     const std::optional<Route>& route(Point from,Point to);
 };
 }

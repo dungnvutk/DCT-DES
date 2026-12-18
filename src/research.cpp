@@ -38,11 +38,12 @@ RoadMap::RoadMap(const Json& project){
     closed.resize(segments.size());
 }
 void RoadMap::change(int id,int delta){closed.at(id)=std::max(0,closed.at(id)+delta);network.reset();cache.clear();}
+void RoadMap::changeSpeed(int id,double fraction,bool add){slowdowns.change(id,fraction,add);network.reset();cache.clear();}
 const std::optional<Route>& RoadMap::route(Point from,Point to){
     auto key=std::pair{from,to};auto at=cache.find(key);if(at!=cache.end())return at->second;
     if(from==to)return cache.emplace(key,Route{0,{from,to},0,{0}}).first->second;
     if(!network){std::vector<Line> open;std::vector<double> rates;
-        for(size_t i=0;i<segments.size();++i)if(!closed[i]){open.push_back(segments[i]);rates.push_back(speeds[i]);}
+        for(size_t i=0;i<segments.size();++i)if(!closed[i]){open.push_back(segments[i]);rates.push_back(speeds[i]*slowdowns.factor(int(i)));}
         network.emplace(open,rates);}
     auto matrix=network->routes(scale,{to},{from});
     return cache.emplace(key,std::move(matrix[0][0])).first->second;
@@ -56,10 +57,10 @@ constexpr double inf=std::numeric_limits<double>::infinity();
 constexpr double tiny=1e-6;
 enum class PState{Waiting,Reserved,Onboard,Arrived,Queued,Treating,Recovery,Discharged};
 constexpr const char* patientStates[]={"Waiting","Reserved","Onboard","Arrived","Queued","Treating","Recovery","Discharged"};
-enum class Phase{Idle,Pickup,Loading,Delivery,Unloading,Failed,Blocked};
-constexpr const char* phases[]={"idle","pickup","loading","delivery","unloading","failed","stranded"};
-enum class Kind{Close,Open,Failure,Repair,Discover,Capacity,Restore,Pickup,Board,Loaded,Arrival,Unload,Triage,Complete,Discharge};
-struct Event {double time;Kind kind;int id,token=0;double duration=0,injury=0;int n=0,m=0;};
+enum class Phase{Idle,Pickup,Loading,Delivery,Unloading,Failed,Blocked,Rescue,Transfer};
+constexpr const char* phases[]={"idle","pickup","loading","delivery","unloading","failed","stranded","rescue","transfer"};
+enum class Kind{Reinforce,NewCcp,Close,Open,Failure,Repair,Discover,Capacity,Restore,Shutdown,Reopen,Slow,Fast,Resources,RestoreResources,Deteriorate,Communication,Reconnect,Fuel,TransferRequest,Pickup,Board,Loaded,Arrival,Unload,Triage,Complete,Discharge,RescueArrival,TransferComplete};
+struct Event {double time;Kind kind;int id,token=0;double duration=0,injury=0;int n=0,m=0;double fraction=1;Point position{};};
 struct Entry{Event e;size_t order;bool operator>(const Entry& b)const{return std::tie(e.time,e.kind,order)>std::tie(b.e.time,b.e.kind,b.order);}};
 struct Patient{
     int site,triage,curve,rpm,eta;std::string model;double injury,life,service,recovery,frailty=1;
@@ -68,17 +69,20 @@ struct Patient{
     Array history;
 };
 struct Hospital {
-    Point position;int beds,teams,ors,ambulances;int reduction=0,occupied=0,active=0,activeImmediate=0,reserved=0,arrived=0,started=0;
+    Point position;int beds,teams,ors,ambulances;int reduction=0,shutdowns=0,teamReduction=0,orReduction=0,occupied=0,active=0,activeImmediate=0,reserved=0,arrived=0,started=0;
     double occupiedMinutes=0,capacityMinutes=0;
     std::vector<int> queue;
-    int capacity()const{return std::max(0,beds-reduction);}
+    int capacity()const{return shutdowns?0:std::max(0,beds-reduction);}
+    int teamCapacity()const{return shutdowns?0:std::max(0,teams-teamReduction);}
+    int orCapacity()const{return shutdowns?0:std::max(0,ors-orReduction);}
 };
 struct Vehicle {
-    Point position;Phase phase=Phase::Idle,paused=Phase::Idle;int hospital=-1,site=-1,token=0;Kind nextKind=Kind::Pickup;
+    Point position;Phase phase=Phase::Idle,paused=Phase::Idle;int hospital=-1,site=-1,token=0,rescuing=-1,rescueBy=-1;Kind nextKind=Kind::Pickup;
     std::vector<int> patients;Route path;Point destination{};
-    double start=0,end=0,remaining=0,failedUntil=0,distance=0,empty=0,busy=0,travelled=0;
+    double birth=0,start=0,end=0,remaining=0,failedUntil=0,fuelUntil=0,transferMinutes=0,distance=0,empty=0,busy=0,travelled=0;
     double tripStart=0,tripPickup=-1,tripArrival=-1;int trips=0;
-    bool moving()const{return phase==Phase::Pickup||phase==Phase::Delivery;}
+    bool hospitalHold=false;
+    bool moving()const{return phase==Phase::Pickup||phase==Phase::Delivery||phase==Phase::Rescue;}
 };
 struct Candidate{int vehicle,site,hospital;std::vector<int> ids;double score=0,arrival=0;int immediate=0;};
 std::mutex milpMutex; // HiGHS sessions from experiments are serialized; heuristic runs remain parallel.
@@ -95,7 +99,7 @@ struct Engine {
     std::map<int,Json> overrides;
     std::priority_queue<Entry,std::vector<Entry>,std::greater<Entry>> queue;
     size_t order=0;size_t processed=0;
-    int dispatchRounds=0,solves=0,fallbacks=0;double solverSeconds=0;
+    int dispatchRounds=0,solves=0,fallbacks=0,communications=0,transfers=0,deteriorations=0;double solverSeconds=0;
     Array snapshots,logs,tripLog,trajectory;
     Engine(const Json& task,bool playback,bool detail):cfg(settings(task)),map(task),frames(playback),details(detail),
       patientRng(0),incidentRng(0),travelRng(0){
@@ -125,26 +129,46 @@ struct Engine {
             z.ambulances=integer(required(h,"ambulances"),0,100);z.teams=whole(h,"medical_teams",std::max(1,z.beds),0,1000);
             z.ors=whole(h,"operating_rooms",z.teams,0,1000);hospitals.push_back(z);
             for(int i=0;i<z.ambulances;++i){Vehicle v{};v.position=z.position;vehicles.push_back(std::move(v));}}
-        if(vehicles.empty())throw std::runtime_error("Research mode needs at least one ambulance");
         if(frames&&vehicles.size()*size_t(horizon+1)>250000)throw std::runtime_error("Playback too large; reduce horizon or fleet");
+        int futureFleet=int(vehicles.size()),futureSites=int(sites.size());
         if(task.contains("events")||task.contains("research_events"))for(const auto& e:array(required(task,task.contains("events")?"events":"research_events"))){
             Event v{};v.time=number(required(e,"time"),0,horizon);auto kind=string(required(e,"kind"));
-            if(kind=="close"){v.kind=Kind::Close;v.id=integer(required(e,"id"),1,map.segments.size())-1;}
-            else if(kind=="failure"){v.kind=Kind::Failure;v.id=integer(required(e,"id"),1,vehicles.size())-1;}
-            else if(kind=="discover"){v.kind=Kind::Discover;v.id=integer(required(e,"id"),1,sites.size())-1;
-                v.n=integer(required(e,"immediate"),0,1000);v.m=integer(required(e,"delayed"),0,1000);v.injury=number(required(e,"injury"),0,v.time);}
-            else if(kind=="capacity"){v.kind=Kind::Capacity;v.id=integer(required(e,"id"),1,hospitals.size())-1;v.n=integer(required(e,"beds_lost"),1,1000);}
-            else throw std::runtime_error("Unknown research incident");
-            if(v.kind!=Kind::Discover)v.duration=number(required(e,"duration"),tiny,1440);
+            if(kind=="close"||kind=="slow"){
+                v.kind=kind=="close"?Kind::Close:Kind::Slow;v.id=incidents::id(e,"id",int(map.segments.size()));
+                if(kind=="slow")v.fraction=number(required(e,"speed_factor"),.05,.99);
+            }else if(kind=="failure"||kind=="fuel"||kind=="transfer"){
+                v.kind=kind=="failure"?Kind::Failure:kind=="fuel"?Kind::Fuel:Kind::TransferRequest;
+                v.id=incidents::id(e,"id",2500);
+                if(kind=="transfer"){v.n=incidents::id(e,"rescue_id",2500);if(v.n==v.id)throw std::runtime_error("Rescue ambulance must differ from disabled ambulance");}
+            }else if(kind=="discover"||kind=="new_ccp"){
+                v.kind=kind=="discover"?Kind::Discover:Kind::NewCcp;
+                if(kind=="discover")v.id=incidents::id(e,"id",25);else{v.position=incidents::location(e);++futureSites;}
+                v.n=integer(required(e,"immediate"),0,1000);v.m=integer(required(e,"delayed"),0,1000);v.injury=number(required(e,"injury"),0,v.time);
+            }else if(kind=="capacity"||kind=="shutdown"||kind=="reinforce"||kind=="resources"){
+                v.id=incidents::id(e,"id",int(hospitals.size()));
+                if(kind=="capacity"){v.kind=Kind::Capacity;v.n=integer(required(e,"beds_lost"),1,1000);}
+                else if(kind=="shutdown")v.kind=Kind::Shutdown;
+                else if(kind=="reinforce"){v.kind=Kind::Reinforce;v.n=integer(required(e,"ambulances"),1,100);futureFleet+=v.n;}
+                else {if(!resources)throw std::runtime_error("Medical resource shortages require hospital resources enabled");
+                    v.kind=Kind::Resources;v.n=integer(required(e,"teams_lost"),0,1000);v.m=integer(required(e,"ors_lost"),0,1000);
+                    if(!v.n&&!v.m)throw std::runtime_error("Resource shortage must remove at least one team or OR");}
+            }else if(kind=="deteriorate"){v.kind=Kind::Deteriorate;v.id=incidents::id(e,"id",50000);}
+            else if(kind=="communication")v.kind=Kind::Communication;
+            else throw std::runtime_error("Unknown research incident: "+kind);
+            if(v.kind!=Kind::Discover&&v.kind!=Kind::NewCcp&&v.kind!=Kind::Reinforce&&v.kind!=Kind::Deteriorate)v.duration=incidents::duration(e);
             schedule(v);
         }
+        if(!futureFleet||futureFleet>2500||futureSites>25)throw std::runtime_error("Research supports 1–2500 ambulances and up to 25 CCPs including scheduled additions");
+        if(frames&&size_t(futureFleet)*(horizon+1)>250000)throw std::runtime_error("Playback too large; reduce horizon or fleet including reinforcements");
         // Exogenous incident streams are generated before any policy decision.
-        if(failureRate>0)for(int i=0;i<int(vehicles.size());++i){
-            std::exponential_distribution<double> interval(failureRate/60);
-            for(double t=interval(incidentRng);t<=horizon;t+=interval(incidentRng))schedule({t,Kind::Failure,i,0,repair});
-        }
+        if(failureRate>0)for(int i=0;i<int(vehicles.size());++i)randomFailures(i,0);
         if(discoveryRate>0){std::exponential_distribution<double> interval(discoveryRate/60);std::uniform_int_distribution<int> site(0,int(sites.size())-1);
             for(double t=interval(incidentRng);t<=horizon;t+=interval(incidentRng))schedule({t,Kind::Discover,site(incidentRng),0,0,t,discoverImmediate,discoverDelayed});}
+    }
+    void randomFailures(int i,double start){
+        if(failureRate<=0)return;
+        std::exponential_distribution<double> interval(failureRate/60);
+        for(double t=start+interval(incidentRng);t<=horizon;t+=interval(incidentRng))schedule({t,Kind::Failure,i,0,repair});
     }
     static double draw(std::mt19937_64& rng,double mean,double cv){
         if(!mean||!cv)return mean;
@@ -187,7 +211,7 @@ struct Engine {
         if(!r){v.phase=Phase::Blocked;v.path={};++v.token;return;}
         v.path=*r;v.travelled=0;
         double duration=sample?draw(travelRng,r->travelMinutes,speedCv):r->travelMinutes;
-        finishAt(i,phase==Phase::Pickup?Kind::Pickup:Kind::Arrival,duration,phase);
+        finishAt(i,phase==Phase::Pickup?Kind::Pickup:phase==Phase::Rescue?Kind::RescueArrival:Kind::Arrival,duration,phase);
     }
     void advance(double t){
         double dt=t-now;
@@ -204,7 +228,7 @@ struct Engine {
                 dist+=km;remaining-=seg;
             }
             if(fraction>=1){v.position=v.path.points.back();dist=v.path.km;}
-            double increment=std::max(0.,dist-v.travelled);v.distance+=increment;if(v.phase==Phase::Pickup)v.empty+=increment;v.travelled=dist;
+            double increment=std::max(0.,dist-v.travelled);v.distance+=increment;if(v.phase==Phase::Pickup||v.phase==Phase::Rescue)v.empty+=increment;v.travelled=dist;
         }
         now=t;
     }
@@ -212,8 +236,8 @@ struct Engine {
         if(!resources)return;
         for(int h=0;h<int(hospitals.size());++h){auto& z=hospitals[h];
             std::sort(z.queue.begin(),z.queue.end(),[&](int a,int b){auto& p=patients[a];auto& q=patients[b];return std::tie(p.triage,p.arrival,a)<std::tie(q.triage,q.arrival,b);});
-            while(z.active<z.teams&&z.occupied<z.capacity()&&!z.queue.empty()){
-                auto at=std::find_if(z.queue.begin(),z.queue.end(),[&](int i){return patients[i].triage==1||z.activeImmediate<z.ors;});
+            while(z.active<z.teamCapacity()&&z.occupied<z.capacity()&&!z.queue.empty()){
+                auto at=std::find_if(z.queue.begin(),z.queue.end(),[&](int i){return patients[i].triage==1||z.activeImmediate<z.orCapacity();});
                 if(at==z.queue.end())break;
                 int id=*at;z.queue.erase(at);auto& p=patients[id];
                 ++z.active;++z.occupied;++z.started;if(p.triage==0)++z.activeImmediate;
@@ -224,10 +248,11 @@ struct Engine {
     }
     // Queue estimate is deliberately heuristic. Real queue discipline is event-driven.
     double estimatedStart(int h,int t,double arrival)const{
-        if(!resources)return arrival;
         const auto& z=hospitals[h];
-        if(z.capacity()==0||z.teams==0||(t==0&&z.ors==0))return inf;
-        int slots=std::min(z.capacity(),z.teams);if(t==0)slots=std::min(slots,z.ors);
+        if(z.shutdowns)return inf;
+        if(!resources)return arrival;
+        if(z.capacity()==0||z.teamCapacity()==0||(t==0&&z.orCapacity()==0))return inf;
+        int slots=std::min(z.capacity(),z.teamCapacity());if(t==0)slots=std::min(slots,z.orCapacity());
         int ahead=z.reserved+int(z.queue.size())+z.active;
         double delay=std::max(0,ahead-slots+1)*service/std::max(1,slots);
         if(z.occupied>=z.capacity())delay=std::max(delay,(service+recovery)/std::max(1,z.capacity()));
@@ -237,6 +262,7 @@ struct Engine {
         std::vector<Candidate> out;auto& v=vehicles[i];
         for(int s=0;s<int(sites.size());++s){if(waiting[s].empty())continue;const auto& a=map.route(v.position,sites[s]);if(!a)continue;
             for(int h=0;h<int(hospitals.size());++h){auto& z=hospitals[h];
+                if(z.shutdowns)continue;
                 int limit=resources?capacity:std::min(capacity,z.capacity()-z.reserved-z.arrived);
                 if(limit<=0)continue;
                 const auto& b=map.route(sites[s],z.position);if(!b)continue;
@@ -297,6 +323,10 @@ struct Engine {
         solverSeconds+=std::chrono::duration<double>(Clock::now()-start).count();return selected;
     }
     void dispatch(){
+        // Local safety diversions may continue during a communications outage,
+        // but no new centrally dispatched trips are launched.
+        for(int i=0;i<int(vehicles.size());++i)if(vehicles[i].hospitalHold&&vehicles[i].phase!=Phase::Failed)divert(i);
+        if(communications)return;
         if(std::none_of(vehicles.begin(),vehicles.end(),[](const Vehicle& v){return v.phase==Phase::Idle;}))return;
         std::vector<std::vector<int>> waiting(sites.size());
         for(int p=0;p<int(patients.size());++p)if(patients[p].state==PState::Waiting)waiting[patients[p].site].push_back(p);
@@ -314,23 +344,105 @@ struct Engine {
         }
         if(launched)++dispatchRounds;
     }
-    void reroute(){for(int i=0;i<int(vehicles.size());++i){auto& v=vehicles[i];if(v.moving())drive(i,v.phase,v.destination,false);else if(v.phase==Phase::Blocked)drive(i,v.paused,v.destination,false);}}
+    bool onboard(const Vehicle& v)const{return !v.patients.empty()&&patients[v.patients.front()].state==PState::Onboard;}
+    void cancelRescue(int i){
+        auto& v=vehicles[i];if(v.rescuing<0)return;
+        auto& source=vehicles[v.rescuing];if(source.rescueBy==i)source.rescueBy=-1;
+        v.rescuing=-1;++v.token;v.path={};v.paused=Phase::Idle;
+        if(v.phase!=Phase::Failed)v.phase=Phase::Idle;
+        log("Rescue cancelled for A"+std::to_string(i+1));
+    }
+    void releasePickup(int i){
+        auto& v=vehicles[i];
+        if(v.hospital>=0)hospitals[v.hospital].reserved-=int(v.patients.size());
+        for(int id:v.patients){auto& p=patients[id];p.state=PState::Waiting;p.ambulance=p.hospital=-1;p.assigned=-1;history(p,"Released");}
+        v.patients.clear();v.hospital=v.site=-1;v.hospitalHold=false;v.paused=Phase::Idle;v.path={};++v.token;
+        if(v.phase!=Phase::Failed)v.phase=Phase::Idle;
+    }
+    void divert(int i){
+        auto& v=vehicles[i];if(!onboard(v))return;
+        int best=-1;double minutes=inf;
+        for(int h=0;h<int(hospitals.size());++h){
+            auto& z=hospitals[h];if(z.shutdowns||z.capacity()==0)continue;
+            if(!resources&&z.capacity()-z.arrived-z.reserved+(h==v.hospital?int(v.patients.size()):0)<int(v.patients.size()))continue;
+            const auto& r=map.route(v.position,z.position);if(r&&r->travelMinutes<minutes){minutes=r->travelMinutes;best=h;}
+        }
+        if(best<0){v.hospitalHold=true;v.phase=Phase::Blocked;v.paused=Phase::Delivery;v.path={};++v.token;return;}
+        if(best!=v.hospital){
+            if(v.hospital>=0)hospitals[v.hospital].reserved-=int(v.patients.size());
+            hospitals[best].reserved+=int(v.patients.size());v.hospital=best;
+            for(int id:v.patients){patients[id].hospital=best;history(patients[id],"Diverted");}
+            log("Ambulance A"+std::to_string(i+1)+" diverted to H"+std::to_string(best+1));
+        }
+        v.hospitalHold=false;drive(i,Phase::Delivery,hospitals[v.hospital].position,false);
+    }
+    void closeHospital(int h){
+        for(int i=0;i<int(vehicles.size());++i){auto& v=vehicles[i];if(v.hospital!=h||v.patients.empty())continue;
+            if(!onboard(v))releasePickup(i);
+            else if(v.phase==Phase::Failed)v.hospitalHold=true;
+            else divert(i);
+        }
+    }
+    void reroute(){for(int i=0;i<int(vehicles.size());++i){auto& v=vehicles[i];
+        if(v.phase==Phase::Failed)continue;
+        if(v.hospitalHold){divert(i);continue;}
+        if(v.moving())drive(i,v.phase,v.destination,false);
+        else if(v.phase==Phase::Blocked)drive(i,v.paused,v.destination,false);
+    }}
+    void requestTransfer(int source,int rescuer,double duration){
+        incidents::requireIndex(source,vehicles.size(),"Disabled ambulance");incidents::requireIndex(rescuer,vehicles.size(),"Rescue ambulance");
+        auto& a=vehicles[source];auto& b=vehicles[rescuer];
+        if(communications||a.phase!=Phase::Failed||now>=a.failedUntil||!onboard(a)||a.rescueBy>=0||b.phase!=Phase::Idle||int(a.patients.size())>capacity||!map.route(b.position,a.position)){
+            log("Transfer skipped: source not failed with onboard patients, rescuer unavailable, route blocked, or dispatch offline");return;}
+        a.rescueBy=rescuer;b.rescuing=source;b.transferMinutes=duration;b.tripStart=now;b.tripPickup=-1;b.tripArrival=-1;
+        drive(rescuer,Phase::Rescue,a.position);log("Rescue launched A"+std::to_string(rescuer+1)+" for A"+std::to_string(source+1));
+    }
     void apply(const Event& e){
         int i=e.id;
+        if(e.kind==Kind::Reinforce){for(int j=0;j<e.n;++j){Vehicle v{};v.position=hospitals[i].position;v.birth=now;vehicles.push_back(std::move(v));randomFailures(int(vehicles.size())-1,now);}log("Ambulance reinforcement: "+std::to_string(e.n)+" at H"+std::to_string(i+1));return;}
+        if(e.kind==Kind::NewCcp){sites.push_back(e.position);discover(int(sites.size())-1,e.n,e.m,e.injury);log("New casualty collection point C"+std::to_string(sites.size()));return;}
         if(e.kind==Kind::Close||e.kind==Kind::Open){map.change(i,e.kind==Kind::Close?1:-1);if(e.kind==Kind::Close)schedule({now+e.duration,Kind::Open,i});reroute();log(e.kind==Kind::Close?"Road closed":"Road reopened");return;}
+        if(e.kind==Kind::Slow||e.kind==Kind::Fast){map.changeSpeed(i,e.fraction,e.kind==Kind::Slow);if(e.kind==Kind::Slow){auto end=e;end.time=now+e.duration;end.kind=Kind::Fast;schedule(end);}reroute();log(e.kind==Kind::Slow?"Road speed reduced":"Road speed restriction ended");return;}
+        if(e.kind==Kind::Shutdown||e.kind==Kind::Reopen){auto& h=hospitals[i];if(e.kind==Kind::Shutdown){++h.shutdowns;schedule({now+e.duration,Kind::Reopen,i});closeHospital(i);}else h.shutdowns=std::max(0,h.shutdowns-1);log(e.kind==Kind::Shutdown?"Hospital shut down":"Hospital shutdown ended");return;}
         if(e.kind==Kind::Capacity||e.kind==Kind::Restore){auto& h=hospitals[i];h.reduction=std::max(0,h.reduction+(e.kind==Kind::Capacity?e.n:-e.n));if(e.kind==Kind::Capacity)schedule({now+e.duration,Kind::Restore,i,0,0,0,e.n});log("Hospital capacity changed");return;}
-        if(e.kind==Kind::Discover){discover(i,e.n,e.m,e.injury);log("Patients discovered");return;}
-        if(e.kind==Kind::Failure){auto& v=vehicles[i];if(v.phase!=Phase::Failed){if(v.phase!=Phase::Blocked)v.paused=v.phase;v.remaining=std::max(0.,v.end-now);v.phase=Phase::Failed;++v.token;}
-            v.failedUntil=std::max(v.failedUntil,now+e.duration);schedule({v.failedUntil,Kind::Repair,i});log("Ambulance failed");return;}
-        if(e.kind==Kind::Repair){auto& v=vehicles[i];if(v.phase!=Phase::Failed||now<v.failedUntil)return;
-            if(v.paused==Phase::Pickup||v.paused==Phase::Delivery)drive(i,v.paused,v.destination,false);
+        if(e.kind==Kind::Resources||e.kind==Kind::RestoreResources){auto& h=hospitals[i];int sign=e.kind==Kind::Resources?1:-1;
+            h.teamReduction=std::max(0,h.teamReduction+sign*e.n);h.orReduction=std::max(0,h.orReduction+sign*e.m);
+            if(sign==1){auto end=e;end.time=now+e.duration;end.kind=Kind::RestoreResources;schedule(end);}log("Hospital medical resources changed");return;}
+        if(e.kind==Kind::Communication||e.kind==Kind::Reconnect){if(e.kind==Kind::Communication){++communications;schedule({now+e.duration,Kind::Reconnect,0});}else communications=std::max(0,communications-1);log(e.kind==Kind::Communication?"Dispatch communications down":"Communication restriction ended");return;}
+        if(e.kind==Kind::Discover){incidents::requireIndex(i,sites.size(),"CCP");discover(i,e.n,e.m,e.injury);log("Patients discovered");return;}
+        if(e.kind==Kind::Deteriorate){incidents::requireIndex(i,patients.size(),"Patient");auto& p=patients[i];
+            if(p.triage==1&&p.treated<0){p.triage=0;++deteriorations;history(p,"Deteriorated to Immediate");log("Patient P"+std::to_string(i+1)+" deteriorated to Immediate");}else log("Deterioration skipped: patient already immediate or treated");return;}
+        if(e.kind==Kind::TransferRequest){requestTransfer(i,e.n,e.duration);return;}
+        if(e.kind==Kind::Failure||e.kind==Kind::Fuel){incidents::requireIndex(i,vehicles.size(),"Ambulance");auto& v=vehicles[i];
+            if(v.rescuing>=0)cancelRescue(i);
+            if(v.phase!=Phase::Failed){if(v.phase!=Phase::Blocked)v.paused=v.phase;v.remaining=std::max(0.,v.end-now);v.phase=Phase::Failed;++v.token;}
+            if(e.kind==Kind::Failure)v.failedUntil=std::max(v.failedUntil,now+e.duration);else v.fuelUntil=std::max(v.fuelUntil,now+e.duration);
+            schedule({std::max(v.failedUntil,v.fuelUntil),Kind::Repair,i});log(e.kind==Kind::Failure?"Ambulance failed":"Ambulance refueling");return;}
+        if(e.kind==Kind::Repair){auto& v=vehicles[i];if(v.phase!=Phase::Failed||now<std::max(v.failedUntil,v.fuelUntil))return;
+            if(v.rescueBy>=0)cancelRescue(v.rescueBy);
+            if(v.hospitalHold||(onboard(v)&&hospitals[v.hospital].shutdowns))divert(i);
+            else if(v.paused==Phase::Pickup||v.paused==Phase::Delivery)drive(i,v.paused,v.destination,false);
             else if(v.paused==Phase::Loading||v.paused==Phase::Unloading)finishAt(i,v.nextKind,v.remaining,v.paused);
             else v.phase=Phase::Idle;
-            log("Ambulance repaired");return;}
+            log("Ambulance returned to service");return;}
         if(e.kind==Kind::Triage){auto& p=patients[i];p.state=PState::Queued;history(p,"Queued");hospitals[p.hospital].queue.push_back(i);return;}
         if(e.kind==Kind::Complete){auto& p=patients[i];auto& h=hospitals[p.hospital];--h.active;if(p.triage==0)--h.activeImmediate;p.state=PState::Recovery;p.recovered=now;history(p,"Recovery");schedule({now+p.recovery,Kind::Discharge,i});return;}
         if(e.kind==Kind::Discharge){auto& p=patients[i];--hospitals[p.hospital].occupied;p.state=PState::Discharged;p.discharged=now;history(p,"Discharged");return;}
         auto& v=vehicles[i];if(v.token!=e.token)return;
+        if(e.kind==Kind::RescueArrival){
+            if(v.rescuing<0)return;auto& source=vehicles[v.rescuing];
+            if(source.phase!=Phase::Failed||now>=source.failedUntil||!onboard(source)){cancelRescue(i);return;}
+            v.position=source.position;finishAt(i,Kind::TransferComplete,v.transferMinutes,Phase::Transfer);return;
+        }
+        if(e.kind==Kind::TransferComplete){
+            if(v.rescuing<0)return;auto& source=vehicles[v.rescuing];
+            if(source.phase!=Phase::Failed||now>=source.failedUntil||!onboard(source)){cancelRescue(i);return;}
+            v.patients=std::move(source.patients);v.hospital=source.hospital;v.site=source.site;v.tripPickup=source.tripPickup;
+            source.patients.clear();source.hospital=source.site=-1;source.paused=Phase::Idle;source.hospitalHold=false;source.rescueBy=-1;v.rescuing=-1;++transfers;
+            for(int id:v.patients){patients[id].ambulance=i;history(patients[id],"Transferred");}
+            if(hospitals[v.hospital].shutdowns)divert(i);else drive(i,Phase::Delivery,hospitals[v.hospital].position,false);
+            log("Patient batch transferred to A"+std::to_string(i+1));return;
+        }
         if(e.kind==Kind::Pickup){v.position=sites[v.site];v.tripPickup=now;
             if(batchWait>0&&int(v.patients.size())<capacity)finishAt(i,Kind::Board,batchWait,Phase::Loading);
             else finishAt(i,Kind::Loaded,draw(travelRng,loading,serviceCv),Phase::Loading);}
@@ -348,8 +460,8 @@ struct Engine {
             finishAt(i,Kind::Loaded,draw(travelRng,loading,serviceCv),Phase::Loading);
         }
         else if(e.kind==Kind::Loaded){for(int p:v.patients){auto& q=patients[p];q.pickup=now;q.state=PState::Onboard;history(q,"Onboard");}drive(i,Phase::Delivery,hospitals[v.hospital].position);}
-        else if(e.kind==Kind::Arrival){v.position=hospitals[v.hospital].position;finishAt(i,Kind::Unload,draw(travelRng,unloading,serviceCv),Phase::Unloading);}
-        else if(e.kind==Kind::Unload){auto& h=hospitals[v.hospital];v.tripArrival=now;++v.trips;
+        else if(e.kind==Kind::Arrival){if(hospitals[v.hospital].shutdowns){divert(i);return;}v.position=hospitals[v.hospital].position;finishAt(i,Kind::Unload,draw(travelRng,unloading,serviceCv),Phase::Unloading);}
+        else if(e.kind==Kind::Unload){if(hospitals[v.hospital].shutdowns){divert(i);return;}auto& h=hospitals[v.hospital];v.tripArrival=now;++v.trips;
             h.reserved-=v.patients.size();h.arrived+=v.patients.size();Array ids;
             for(int id:v.patients){auto& p=patients[id];p.arrival=now;p.state=PState::Arrived;history(p,"Arrived");ids.push_back(num(id+1));
                 if(resources)schedule({now+triage,Kind::Triage,id});else{p.treated=now;p.prob=probability(p,now);++h.started;}}
@@ -358,13 +470,13 @@ struct Engine {
         }
     }
     Json frame()const{
-        Array a,h,blocked;int treated=0,arrived=0;double score=0;
+        Array a,h,blocked,ccps;for(auto p:sites)ccps.push_back(xy(p));int treated=0,arrived=0;double score=0;
         for(const auto& v:vehicles){Array ids;for(int p:v.patients)ids.push_back(num(p+1));
-            a.emplace_back(Object{{"position",xy(v.position)},{"phase",Json(phases[int(v.phase)])},{"patients",Json(std::move(ids))},{"failed",Json(v.phase==Phase::Failed)}});}
-        for(const auto& z:hospitals){treated+=z.started;arrived+=z.arrived;h.emplace_back(Object{{"beds",num(z.capacity())},{"occupied",num(z.occupied)},{"active",num(z.active)},{"queued",num(z.queue.size())},{"arrived",num(z.arrived)},{"treated",num(z.started)}});}
+            a.emplace_back(Object{{"position",xy(v.position)},{"phase",Json(v.phase==Phase::Failed&&now>=v.failedUntil&&now<v.fuelUntil?"refueling":phases[int(v.phase)])},{"patients",Json(std::move(ids))},{"failed",Json(v.phase==Phase::Failed)}});}
+        for(const auto& z:hospitals){treated+=z.started;arrived+=z.arrived;h.emplace_back(Object{{"beds",num(z.capacity())},{"shutdown",Json(z.shutdowns>0)},{"teams",num(z.teamCapacity())},{"ors",num(z.orCapacity())},{"occupied",num(z.occupied)},{"active",num(z.active)},{"queued",num(z.queue.size())},{"arrived",num(z.arrived)},{"treated",num(z.started)}});}
         for(size_t i=0;i<map.closed.size();++i)if(map.closed[i])blocked.push_back(num(i+1));
         for(const auto& p:patients)score+=p.prob;
-        return Json(Object{{"minute",num(now)},{"vehicles",Json(std::move(a))},{"hospitals",Json(std::move(h))},{"closed",Json(std::move(blocked))},{"admitted",num(arrived)},{"treated",num(treated)},{"total",num(patients.size())},{"score",num(score)},{"replans",num(solves)},{"fallbacks",num(fallbacks)}});
+        return Json(Object{{"minute",num(now)},{"vehicles",Json(std::move(a))},{"hospitals",Json(std::move(h))},{"closed",Json(std::move(blocked))},{"slowdowns",map.slowdowns.json()},{"ccps",Json(std::move(ccps))},{"communication_down",Json(communications>0)},{"transfers",num(transfers)},{"deteriorations",num(deteriorations)},{"admitted",num(arrived)},{"treated",num(treated)},{"total",num(patients.size())},{"score",num(score)},{"replans",num(solves)},{"fallbacks",num(fallbacks)}});
     }
     void until(double limit){
         while(!queue.empty()&&queue.top().e.time<=limit){double t=queue.top().e.time;advance(t);
@@ -379,19 +491,19 @@ struct Engine {
         if(frames){for(int t=0;t<=horizon;++t){until(t);snapshots.push_back(frame());if(seriesStep&&(t%seriesStep==0||t==horizon))observe();}}
         else if(seriesStep){for(int t=0;t<horizon;t+=seriesStep){until(t);observe();}until(horizon);observe();}
         else until(horizon);
-        Array probs,patientRows,vehicleRows,segmentRows;double score=0,immediateScore=0,delayedScore=0,evac=0,maxEvac=0,wait=0,treatWait=0,dist=0,empty=0,busy=0,occup=0,capMinutes=0;int arrived=0,treated=0,picked=0,trips=0,immediate=0,delayed=0;
+        Array probs,patientRows,vehicleRows,segmentRows;double availableMinutes=0,score=0,immediateScore=0,delayedScore=0,evac=0,maxEvac=0,wait=0,treatWait=0,dist=0,empty=0,busy=0,occup=0,capMinutes=0;int arrived=0,treated=0,picked=0,trips=0,immediate=0,delayed=0;
         for(size_t i=0;i<patients.size();++i){auto& p=patients[i];score+=p.prob;(p.triage?delayedScore:immediateScore)+=p.prob;(p.triage?delayed:immediate)++;
             if(p.pickup>=0){++picked;wait+=p.pickup-p.injury;}if(p.arrival>=0){++arrived;evac+=p.arrival-p.injury;maxEvac=std::max(maxEvac,p.arrival-p.injury);}
             if(p.treated>=0){++treated;treatWait+=p.treated-p.arrival;}probs.push_back(num(p.prob));
             if(details)patientRows.emplace_back(Object{{"id",num(i+1)},{"ccp",num(p.site+1)},{"triage",Json(p.triage?"Delayed":"Immediate")},{"model",Json(p.model)},{"curve",num(p.curve)},{"rpm",num(p.rpm)},{"eta_case",num(p.eta)},{"lifetime_multiplier",num(p.life)},{"frailty",num(p.frailty)},
                 {"injury",num(p.injury)},{"status",Json(patientStates[int(p.state)])},{"ambulance",num(p.ambulance+1)},{"hospital",num(p.hospital+1)},{"assigned",nullable(p.assigned)},{"pickup",nullable(p.pickup)},{"arrival",nullable(p.arrival)},{"treatment",nullable(p.treated)},{"recovery",nullable(p.recovered)},{"discharged",nullable(p.discharged)},{"survival",num(p.prob)},{"history",Json(std::move(p.history))}});
         }
-        for(size_t i=0;i<vehicles.size();++i){auto& v=vehicles[i];dist+=v.distance;empty+=v.empty;busy+=v.busy;trips+=v.trips;
-            if(details)vehicleRows.emplace_back(Object{{"id",num(i+1)},{"distance_km",num(v.distance)},{"empty_km",num(v.empty)},{"utilization",num(v.busy/horizon)},{"trips",num(v.trips)}});}
+        for(size_t i=0;i<vehicles.size();++i){auto& v=vehicles[i];dist+=v.distance;empty+=v.empty;busy+=v.busy;trips+=v.trips;availableMinutes+=horizon-v.birth;
+            if(details)vehicleRows.emplace_back(Object{{"id",num(i+1)},{"distance_km",num(v.distance)},{"empty_km",num(v.empty)},{"activation_minute",num(v.birth)},{"utilization",num(horizon>v.birth?v.busy/(horizon-v.birth):0)},{"trips",num(v.trips)}});}
         for(auto& h:hospitals){occup+=h.occupiedMinutes;capMinutes+=h.capacityMinutes;}
         if(frames)for(auto& s:map.segments)segmentRows.emplace_back(Array{xy(s[0]),xy(s[1])});
         Json metrics(Object{{"score",num(score)},{"immediate_score",num(immediateScore)},{"delayed_score",num(delayedScore)},{"immediate_total",num(immediate)},{"delayed_total",num(delayed)},{"total",num(patients.size())},{"arrived",num(arrived)},{"treated",num(treated)},{"mean_evacuation",arrived?num(evac/arrived):Json()},{"max_evacuation",arrived?num(maxEvac):Json()},{"mean_pickup_wait",picked?num(wait/picked):Json()},{"mean_treatment_wait",treated?num(treatWait/treated):Json()},
-            {"vehicle_utilization",num(busy/(vehicles.size()*horizon))},{"hospital_utilization",resources&&capMinutes>0?num(occup/capMinutes):Json()},{"distance_km",num(dist)},{"empty_km",num(empty)},{"trips",num(trips)},{"dispatch_rounds",num(dispatchRounds)},{"solves",num(solves)},{"fallbacks",num(fallbacks)},{"solver_seconds",num(solverSeconds)},{"seconds",num(std::chrono::duration<double>(Clock::now()-start).count())}});
+            {"vehicle_utilization",num(availableMinutes>0?busy/availableMinutes:0)},{"transfers",num(transfers)},{"deteriorations",num(deteriorations)},{"ambulances",num(vehicles.size())},{"ccps",num(sites.size())},{"hospital_utilization",resources&&capMinutes>0?num(occup/capMinutes):Json()},{"distance_km",num(dist)},{"empty_km",num(empty)},{"trips",num(trips)},{"dispatch_rounds",num(dispatchRounds)},{"solves",num(solves)},{"fallbacks",num(fallbacks)},{"solver_seconds",num(solverSeconds)},{"seconds",num(std::chrono::duration<double>(Clock::now()-start).count())}});
         return Json(Object{{"policy",Json(policy)},{"seed",num(seed)},{"scoring",Json(resources?"treatment initiation":"hospital handover")},{"metrics",std::move(metrics)},{"final",frame()},{"probabilities",Json(std::move(probs))},{"frames",Json(std::move(snapshots))},{"trajectory",Json(std::move(trajectory))},{"patients",Json(std::move(patientRows))},{"ambulances",Json(std::move(vehicleRows))},{"trips",Json(std::move(tripLog))},{"segments",Json(std::move(segmentRows))},{"log",Json(std::move(logs))}});
     }
 };

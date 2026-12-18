@@ -108,17 +108,21 @@
         <label>Lifetime multiplier<input id="rOverrideLife" type="number" min=".25" max="4" step="any" value="1"></label>
       </div><button type="button" id="rAddOverride">Add / update patient override</button>
       <label>Initial patient overrides (JSON array)<textarea id="rPatients" rows="4" spellcheck="false" placeholder='[{"id":1,"model":"weibull","eta_case":0,"minutes_before_start":10,"lifetime_multiplier":1.2}]'>[]</textarea></label>
-      <div class="research-grid">
-        <label>Incident<select id="rIncidentKind"><option value="failure">Ambulance failure</option><option value="close">Road closure</option><option value="discover">Discover patients</option><option value="capacity">Hospital capacity drop</option></select></label>
-        <label>Target ID<input id="rIncidentId" type="number" min="1" step="1" value="1"></label>
-        <label>Start minute<input id="rIncidentTime" type="number" min="0" step="any" value="10"></label>
-        <label>Duration (min)<input id="rIncidentDuration" type="number" min=".000001" max="1440" step="any" value="10"></label>
-        <label>Immediate / beds lost<input id="rIncidentN" type="number" min="0" max="1000" step="1" value="1"></label>
-        <label>Delayed<input id="rIncidentM" type="number" min="0" max="1000" step="1" value="1"></label>
-        <label>Injury minute<input id="rIncidentInjury" type="number" min="0" step="any" value="0"></label>
-      </div><button type="button" id="rAddIncident">Add scheduled incident</button>
+      <div class="research-grid" id="rIncidentFields">
+<label>Incident<select id="rIncidentKind"><option value="failure">Ambulance breakdown</option><option value="close">Road closure</option><option value="discover">Discover patients</option><option value="capacity">Hospital bed capacity drop</option><option value="shutdown">Hospital shutdown</option><option value="slow">Partial road obstruction</option><option value="reinforce">Ambulance reinforcement</option><option value="deteriorate">Patient deterioration</option><option value="transfer">Emergency patient transfer</option><option value="new_ccp">Establish new CCP</option><option value="communication">Communication failure</option><option value="fuel">Fuel shortage / refueling</option><option value="resources">Medical resource shortage</option></select></label>
+<label data-inc-field="time"><span>Start minute</span><input id="rIncidentTime" type="number" min="0" step="any" value="10" required></label>
+<label data-inc-field="id"><span>Target ID</span><input id="rIncidentId" type="number" min="1" step="1" value="1" required></label>
+<label data-inc-field="duration"><span>Duration (min)</span><input id="rIncidentDuration" type="number" min=".000001" max="1440" step="any" value="10" required></label>
+<label data-inc-field="n"><span>Immediate</span><input id="rIncidentN" type="number" min="0" max="1000" step="1" value="1" required></label>
+<label data-inc-field="m"><span>Delayed</span><input id="rIncidentM" type="number" min="0" max="1000" step="1" value="1" required></label>
+<label data-inc-field="injury"><span>Injury minute</span><input id="rIncidentInjury" type="number" min="0" step="any" value="0" required></label>
+<label data-inc-field="speed"><span>Remaining speed (%)</span><input id="rIncidentSpeed" type="number" min="5" max="99" step="any" value="50" required></label>
+<label data-inc-field="rescue"><span>Rescue ambulance ID</span><input id="rIncidentRescue" type="number" min="1" step="1" value="2" required></label>
+<label data-inc-field="x"><span>New CCP map X</span><input id="rIncidentX" type="number" min="0" max="1715" step="any" value="500" required></label>
+<label data-inc-field="y"><span>New CCP map Y</span><input id="rIncidentY" type="number" min="0" max="810" step="any" value="350" required></label>
+      </div><p class="note" id="rIncidentHint"></p><button type="button" id="rAddIncident">Add scheduled incident</button>
       <label>Scheduled incidents (JSON array; one-based IDs)<textarea id="rEvents" rows="4" spellcheck="false" placeholder='[{"kind":"capacity","time":30,"id":1,"beds_lost":2,"duration":45}]'>[]</textarea></label>
-      <p class="note">Failure: time, id, duration. Close: time, id, duration. Discover: time, id, immediate, delayed, injury. Capacity: time, id, beds_lost, duration. Patient IDs follow CCP order, immediate before delayed.</p>
+      <p class="note">IDs are one-based. New ambulances, CCPs and patients receive appended IDs when created. Add dependent incidents at later minutes. Click a road or new CCP position on the Research playback map.</p>
     </details>
     <div class="toolbar"><button id="rSave" type="button">Save settings</button><button class="primary" type="submit" id="rRun">Run research</button><label class="inline-check"><input id="rPlayback" type="checkbox" checked>Playback frames</label></div>
     </form>
@@ -128,7 +132,7 @@
       <div id="rPlaybackPanel"><svg id="researchMap" viewBox="0 0 1715 810" aria-label="Research playback map"></svg>
         <div class="toolbar"><button id="rPlay">Play</button><label class="wide-label">Minute <span id="rMinute">0</span><input id="rTimeline" type="range" min="0" max="240" value="0"></label></div><p id="rFrameInfo"></p></div>
       <div class="toolbar"><button id="rExport">Export full JSON</button><button id="rPatientCsv">Export patient CSV</button><button id="rTripCsv">Export trip CSV</button></div>
-      <div id="rCdf"></div>
+      <div id="rCdf"></div><details><summary>Incident and dispatch event log</summary><pre id="rIncidentLog"></pre></details>
       <details open><summary>Patient tracking</summary><div class="toolbar"><label>Filter patient ID or status<input id="rFilter" placeholder="e.g. 4 or Onboard"></label><button id="rPrevious">Previous</button><button id="rNext">Next</button><span id="rPage"></span></div><div class="scroll"><table id="rPatientTable"><thead><tr><th>ID</th><th>CCP</th><th>Priority</th><th>Model</th><th>State</th><th>Ambulance / Hospital</th><th>Pickup</th><th>Arrival</th><th>Treatment</th><th>Survival</th></tr></thead><tbody></tbody></table></div><pre id="rPatientHistory"></pre></details>
       <details><summary>Ambulance tracking</summary><div class="scroll"><table id="rVehicleTable"><thead><tr><th>ID</th><th>Trips</th><th>Distance (km)</th><th>Empty (km)</th><th>Utilization</th></tr></thead><tbody></tbody></table></div><pre id="rVehicleTrips"></pre></details>
     </section>
@@ -200,16 +204,21 @@
     <label>Minute <span id="dynamicMinute">0</span><input id="timeline" type="range" min="0" max="240" value="0"></label>
     <p id="dynamicStatus" role="status"></p>
     <form id="incidentForm" class="toolbar incident-controls">
-      <label>Incident<select id="incidentKind"><option value="failure">Ambulance failure</option><option value="close">Road closure</option><option value="discover">Discover patients</option></select></label>
-      <label>Minute<input id="incidentTime" type="number" min="0" value="25" required></label>
-      <label>ID<input id="incidentId" type="number" min="1" value="1" required></label>
-      <label>Duration<input id="incidentDuration" type="number" min="1" value="20"></label>
-      <label>Immediate<input id="incidentImmediate" type="number" min="0" value="5"></label>
-      <label>Delayed<input id="incidentDelayed" type="number" min="0" value="3"></label>
-      <label>Injury time<input id="incidentInjury" type="number" min="0" value="0"></label>
+<label>Incident<select id="incidentKind"><option value="failure">Ambulance breakdown</option><option value="close">Road closure</option><option value="discover">Discover patients</option><option value="shutdown">Hospital shutdown</option><option value="slow">Partial road obstruction</option><option value="reinforce">Ambulance reinforcement</option><option value="deteriorate">Patient deterioration</option><option value="transfer">Emergency patient transfer</option><option value="new_ccp">Establish new CCP</option><option value="communication">Communication failure</option><option value="fuel">Fuel shortage / refueling</option></select></label>
+<label data-inc-field="time"><span>Start minute</span><input id="incidentTime" type="number" min="0" step="any" value="10" required></label>
+<label data-inc-field="id"><span>Target ID</span><input id="incidentId" type="number" min="1" step="1" value="1" required></label>
+<label data-inc-field="duration"><span>Duration (min)</span><input id="incidentDuration" type="number" min=".000001" max="1440" step="any" value="10" required></label>
+<label data-inc-field="n"><span>Immediate</span><input id="incidentImmediate" type="number" min="0" max="1000" step="1" value="1" required></label>
+<label data-inc-field="m"><span>Delayed</span><input id="incidentDelayed" type="number" min="0" max="1000" step="1" value="1" required></label>
+<label data-inc-field="injury"><span>Injury minute</span><input id="incidentInjury" type="number" min="0" step="any" value="0" required></label>
+<label data-inc-field="speed"><span>Remaining speed (%)</span><input id="incidentSpeed" type="number" min="5" max="99" step="any" value="50" required></label>
+<label data-inc-field="rescue"><span>Rescue ambulance ID</span><input id="incidentRescue" type="number" min="1" step="1" value="2" required></label>
+<label data-inc-field="x"><span>New CCP map X</span><input id="incidentX" type="number" min="0" max="1715" step="any" value="500" required></label>
+<label data-inc-field="y"><span>New CCP map Y</span><input id="incidentY" type="number" min="0" max="810" step="any" value="350" required></label>
       <button type="submit">Add incident</button>
     </form>
-    <p class="note">Click a road to select its segment ID. Incidents use absolute minutes.</p>
+    <p class="note" id="incidentHint"></p>
+    <p class="note">Click the map to select a road or new CCP position. Incidents use absolute minutes.</p>
     <pre id="dynamicLog"></pre><div id="dynamicCdf"></div>
   </dialog>
   <dialog id="locationDialog"><form id="locationForm">
