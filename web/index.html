@@ -15,6 +15,10 @@
       <button id="demo">Road demo</button><button id="paperDemo">Thessaloniki example</button>
       <button id="openProject">Open project</button><input id="projectFile" type="file" accept=".dts,.json" hidden>
       <button id="save" disabled>Save project</button>
+      <button id="openResearch" disabled>Research</button>
+      <button id="openExperiment" disabled>Experiment</button>
+      <button id="openPlacement" disabled>Placement</button>
+      <button id="openGps" disabled>GPS validation</button>
       <select id="patientMenu" aria-label="Patient">
         <option value="" selected>Patient</option>
         <option value="dct">DCT Survival Model</option>
@@ -40,7 +44,7 @@
         <ul id="locations"></ul>
         <label>Simulation horizon (min)<input id="horizon" type="number" min="1" max="1440" value="240"></label>
         <label>Ambulance Capacity<input id="ambulanceCapacity" type="number" min="1" step="1" value="1" required>
-          <small>Saved only · simulation uses 1 patient per trip</small>
+          <small>Used by Research mode · original DCT methods remain single-patient</small>
         </label>
         <label>Dispatch method
           <select id="method"><option>DCT</option><option>Immediate-first</option><option>Reinforcement Learning</option><option>Earliest Arrival</option><option>Greedy Survival</option></select>
@@ -56,6 +60,116 @@
       <div class="scroll trips"><table id="trips"><thead><tr><th>Ambulance</th><th>CCP</th><th>Priority</th><th>Hospital</th><th>Pickup (min)</th><th>Arrival (min)</th><th>Survival</th></tr></thead><tbody></tbody></table></div>
     </section>
   </main>
+  <dialog id="researchDialog" class="research-dialog">
+    <div class="map-heading"><h2>Research simulation</h2><button id="closeResearch">Close</button></div>
+    <p class="note">Extended event simulation. Original static and dynamic methods are unchanged. Research Batch MILP is a current-dispatch batch matching optimizer, not the original full-horizon DCT.</p>
+    <form id="researchForm">
+    <div class="research-grid">
+      <label>Policy<select id="researchPolicy"><option>Greedy Survival</option><option>Immediate-first</option><option>Earliest Arrival</option><option>Batch MILP</option></select></label>
+      <label>Random seed<input id="rSeed" type="number" min="0" max="2147483647" step="1" value="1" required></label>
+      <label>Ambulance capacity<input id="rCapacity" type="number" min="1" max="1000" step="1" value="1" required></label>
+      <label>Base speed (km/h)<input id="rSpeed" type="number" min="1" max="200" step="any" value="35" required></label>
+      <label>Travel time CV<input id="rSpeedCv" type="number" min="0" max="1" step=".01" value="0" required></label>
+      <label>Service time CV<input id="rServiceCv" type="number" min="0" max="2" step=".01" value="0" required></label>
+      <label>Loading time (min/batch)<input id="rLoad" type="number" min="0" max="120" step="any" value="2" required></label>
+      <label>Unloading time (min/batch)<input id="rUnload" type="number" min="0" max="120" step="any" value="2" required></label>
+      <label>Wait for batch fill (min)<input id="rBatchWait" type="number" min="0" max="120" step="any" value="0" required></label>
+      <label>Default patient model<select id="rModel"><option value="dct">DCT</option><option value="weibull">Weibull</option><option value="sacco">Sacco RPM</option></select></label>
+      <label>Lifetime multiplier CV<input id="rPatientCv" type="number" min="0" max="1" step=".01" value="0" required></label>
+      <label>Default RPM (0–12)<input id="rRpm" type="number" min="0" max="12" step="1" value="8" required></label>
+      <label>Weibull case<select id="rEta"><option value="0">η = 0.90</option><option value="1">η = 0.95</option></select></label>
+      <label>Failures / ambulance / hour<input id="rFailure" type="number" min="0" max="2" step="any" value="0" required></label>
+      <label>Repair time (min)<input id="rRepair" type="number" min=".01" max="1440" step="any" value="20" required></label>
+      <label>Discoveries / hour<input id="rDiscovery" type="number" min="0" max="10" step="any" value="0" required></label>
+      <label>Immediate / discovery<input id="rImmediate" type="number" min="0" max="1000" step="1" value="1" required></label>
+      <label>Delayed / discovery<input id="rDelayed" type="number" min="0" max="1000" step="1" value="1" required></label>
+    </div>
+    <details open><summary>Hospital resources</summary>
+      <label class="inline-check"><input id="rResources" type="checkbox" checked>Simulate treatment queues, recovery and reusable beds (score at treatment initiation)</label>
+      <div class="research-grid">
+        <label>Triage (min)<input id="rTriage" type="number" min="0" max="120" step="any" value="2" required></label>
+        <label>Mean treatment (min)<input id="rTreatment" type="number" min=".01" max="1440" step="any" value="30" required></label>
+        <label>Mean recovery (min)<input id="rRecovery" type="number" min="0" max="1440" step="any" value="60" required></label>
+      </div>
+      <div class="scroll"><table id="rHospitals"><thead><tr><th>Hospital</th><th>Beds</th><th>Medical teams</th><th>Operating rooms</th></tr></thead><tbody></tbody></table></div>
+    </details>
+    <details><summary>Road types, individual patients and incidents</summary>
+      <label>Road speed overrides (JSON: highway type → km/h)<textarea id="rRoadSpeeds" rows="3" spellcheck="false" placeholder='{"primary":55,"residential":30,"track":15}'>{}</textarea></label>
+      <p id="rRoadTypes" class="note"></p>
+      <div class="research-grid">
+        <label>Initial patient ID<input id="rOverrideId" type="number" min="1" step="1" value="1"></label>
+        <label>Patient model<select id="rOverrideModel"><option value="dct">DCT</option><option value="weibull">Weibull</option><option value="sacco">Sacco RPM</option></select></label>
+        <label>Severity<select id="rOverrideCurve"><option value="1">High</option><option value="2" selected>Moderate</option><option value="3">Low</option></select></label>
+        <label>RPM<input id="rOverrideRpm" type="number" min="0" max="12" step="1" value="8"></label>
+        <label>Weibull case<select id="rOverrideEta"><option value="0">η = 0.90</option><option value="1">η = 0.95</option></select></label>
+        <label>Injury prior to start (min)<input id="rOverrideInjury" type="number" min="0" max="1440" step="any" value="0"></label>
+        <label>Lifetime multiplier<input id="rOverrideLife" type="number" min=".25" max="4" step="any" value="1"></label>
+      </div><button type="button" id="rAddOverride">Add / update patient override</button>
+      <label>Initial patient overrides (JSON array)<textarea id="rPatients" rows="4" spellcheck="false" placeholder='[{"id":1,"model":"weibull","eta_case":0,"minutes_before_start":10,"lifetime_multiplier":1.2}]'>[]</textarea></label>
+      <div class="research-grid">
+        <label>Incident<select id="rIncidentKind"><option value="failure">Ambulance failure</option><option value="close">Road closure</option><option value="discover">Discover patients</option><option value="capacity">Hospital capacity drop</option></select></label>
+        <label>Target ID<input id="rIncidentId" type="number" min="1" step="1" value="1"></label>
+        <label>Start minute<input id="rIncidentTime" type="number" min="0" step="any" value="10"></label>
+        <label>Duration (min)<input id="rIncidentDuration" type="number" min=".000001" max="1440" step="any" value="10"></label>
+        <label>Immediate / beds lost<input id="rIncidentN" type="number" min="0" max="1000" step="1" value="1"></label>
+        <label>Delayed<input id="rIncidentM" type="number" min="0" max="1000" step="1" value="1"></label>
+        <label>Injury minute<input id="rIncidentInjury" type="number" min="0" step="any" value="0"></label>
+      </div><button type="button" id="rAddIncident">Add scheduled incident</button>
+      <label>Scheduled incidents (JSON array; one-based IDs)<textarea id="rEvents" rows="4" spellcheck="false" placeholder='[{"kind":"capacity","time":30,"id":1,"beds_lost":2,"duration":45}]'>[]</textarea></label>
+      <p class="note">Failure: time, id, duration. Close: time, id, duration. Discover: time, id, immediate, delayed, injury. Capacity: time, id, beds_lost, duration. Patient IDs follow CCP order, immediate before delayed.</p>
+    </details>
+    <div class="toolbar"><button id="rSave" type="button">Save settings</button><button class="primary" type="submit" id="rRun">Run research</button><label class="inline-check"><input id="rPlayback" type="checkbox" checked>Playback frames</label></div>
+    </form>
+    <p id="rStatus" role="status"></p>
+    <section id="rResult" hidden>
+      <div class="research-metrics" id="rMetrics"></div>
+      <div id="rPlaybackPanel"><svg id="researchMap" viewBox="0 0 1715 810" aria-label="Research playback map"></svg>
+        <div class="toolbar"><button id="rPlay">Play</button><label class="wide-label">Minute <span id="rMinute">0</span><input id="rTimeline" type="range" min="0" max="240" value="0"></label></div><p id="rFrameInfo"></p></div>
+      <div class="toolbar"><button id="rExport">Export full JSON</button><button id="rPatientCsv">Export patient CSV</button><button id="rTripCsv">Export trip CSV</button></div>
+      <div id="rCdf"></div>
+      <details open><summary>Patient tracking</summary><div class="toolbar"><label>Filter patient ID or status<input id="rFilter" placeholder="e.g. 4 or Onboard"></label><button id="rPrevious">Previous</button><button id="rNext">Next</button><span id="rPage"></span></div><div class="scroll"><table id="rPatientTable"><thead><tr><th>ID</th><th>CCP</th><th>Priority</th><th>Model</th><th>State</th><th>Ambulance / Hospital</th><th>Pickup</th><th>Arrival</th><th>Treatment</th><th>Survival</th></tr></thead><tbody></tbody></table></div><pre id="rPatientHistory"></pre></details>
+      <details><summary>Ambulance tracking</summary><div class="scroll"><table id="rVehicleTable"><thead><tr><th>ID</th><th>Trips</th><th>Distance (km)</th><th>Empty (km)</th><th>Utilization</th></tr></thead><tbody></tbody></table></div><pre id="rVehicleTrips"></pre></details>
+    </section>
+  </dialog>
+  <dialog id="experimentDialog" class="research-dialog">
+    <div class="map-heading"><h2>Batch experiments &amp; Monte Carlo</h2><button id="closeExperiment">Close</button></div>
+    <form id="experimentForm"><div class="research-grid">
+      <label>Engine<select id="eMode"><option value="research">Research</option><option value="legacy_dynamic">Original dynamic</option><option value="legacy_static">Original static</option></select></label>
+      <label>Repetitions per configuration<input id="eReps" type="number" min="1" max="1000" value="10" required></label>
+      <label>Start seed<input id="eSeed" type="number" min="0" max="2147482647" value="1" required></label>
+      <label>Parallel workers<input id="eWorkers" type="number" min="1" max="8" value="2" required></label>
+      <label>Survival time-series interval (min; 0 = off)<input id="eStep" type="number" min="0" max="1440" value="15" required></label>
+      <label>Total fleet sizes (comma-separated; blank = current)<input id="eFleets" placeholder="5,10,20"></label>
+      <label>Ambulance capacities<input id="eCaps" value="1,2,3"></label>
+      <label>Severity values (1 high, 2 moderate, 3 low)<input id="eCurves" value="2"></label>
+    </div>
+    <div id="ePolicies" class="toolbar"></div>
+    <p id="eCount" class="note"></p><p class="note">Research mode uses saved Research settings and common replication seeds. Set stochastic parameters there before executing Monte Carlo. Original engines are deterministic; use 1 repetition and capacity 1.</p>
+    <div class="toolbar"><button id="eRun" type="submit" class="primary">Run experiment</button><button id="eCancel" type="button" disabled>Cancel after current runs</button><progress id="eProgress" max="1" value="0"></progress></div></form>
+    <p id="eStatus" role="status"></p>
+    <section id="eResult" hidden><div class="toolbar"><button id="eCsv">Export runs CSV</button><button id="eSummaryCsv">Export summary CSV</button><button id="eJson">Export full JSON</button></div>
+      <div class="scroll"><table id="eTable"><thead><tr><th>Fleet</th><th>Capacity</th><th>Severity</th><th>Policy</th><th>Successful runs</th><th>Mean survivors</th><th>SD</th><th>95% CI</th><th>Paired Δ</th><th>Mean arrivals</th><th>Failures</th></tr></thead><tbody></tbody></table></div><div id="eChart"></div><label id="eTrajectoryLabel">Survival trajectory configuration<select id="eTrajectorySelect"></select></label><div id="eTrajectory"></div></section>
+  </dialog>
+  <dialog id="placementDialog" class="research-dialog">
+    <div class="map-heading"><h2>Facility placement search</h2><button id="closePlacement">Close</button></div>
+    <form id="placementForm"><div class="research-grid">
+      <label>Facility type<select id="pKind"><option value="hospitals">Hospital</option><option value="ccps">Casualty collection point</option></select></label>
+      <label>Facility ID<select id="pId"></select></label>
+      <label>Policy<select id="pPolicy"><option>Greedy Survival</option><option>Immediate-first</option><option>Earliest Arrival</option><option>Batch MILP</option></select></label>
+    </div><label>Candidate map coordinates, one x,y pair per line<textarea rows="5" id="pCandidates" required></textarea></label>
+    <div class="toolbar"><button type="button" id="pSample">Sample nearby road vertices</button><button class="primary" id="pRun" type="submit">Evaluate candidates</button><button id="pApply" type="button" disabled>Apply best location</button></div></form>
+    <p id="pStatus" role="status"></p><div class="scroll"><table id="pTable"><thead><tr><th>Position</th><th>Expected survivors</th><th>Arrived</th><th>Status</th></tr></thead><tbody></tbody></table></div>
+  </dialog>
+  <dialog id="gpsDialog" class="research-dialog">
+    <div class="map-heading"><h2>GPS travel-time calibration</h2><button id="closeGps">Close</button></div>
+    <form id="gpsForm"><div class="research-grid">
+      <label>CSV coordinate mode<select id="gMode"><option value="projected">Projected x / y</option><option value="geo">GPS longitude / latitude</option></select></label>
+      <label>Every Nth trace held out<input id="gHoldout" type="number" min="2" max="1000" value="5" required></label>
+      <label>CSV file<input id="gFile" type="file" accept=".csv,text/csv" required></label></div>
+      <p class="note">Columns: trip_id,minute,x,y or trip_id,minute,longitude,latitude. ISO timestamp column also accepted. GPS coordinates require a newly imported GeoJSON / OSM map with projection metadata.</p>
+      <div class="toolbar"><button class="primary" id="gRun" type="submit">Validate &amp; calibrate</button><button type="button" id="gApply" disabled>Apply calibrated base speed</button><button type="button" id="gCsv" disabled>Export validation CSV</button></div></form>
+    <p id="gStatus" role="status"></p><div class="research-metrics" id="gMetrics"></div><div class="scroll"><table id="gTable"><thead><tr><th>Trip</th><th>Set</th><th>Observed km</th><th>Routed km</th><th>Observed min</th><th>Predicted min</th><th>Calibrated min</th><th>Calibrated error</th><th>Position RMSE km (before / after)</th><th>Cross-track km</th></tr></thead><tbody></tbody></table></div>
+  </dialog>
   <dialog id="patientDialog" class="patient-dialog">
     <div class="map-heading"><h2 id="patientTitle">Patient survival model</h2><button id="closePatient">Close</button></div>
     <p id="patientNote" role="status"></p>

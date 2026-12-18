@@ -63,3 +63,29 @@ label small { color:#426065; font-weight:400; }
 .patient-dialog { width:min(95vw,1120px); max-width:95vw; max-height:94vh; overflow:auto; }
 #patientChart svg { display:block; width:100%; height:auto; }
 #patientNote { color:#426065; font-size:.9rem; margin:.3rem 0 .8rem; }
+
+.research-dialog { width:min(96vw,1260px); max-width:96vw; max-height:94vh; overflow:auto; }
+.research-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(165px,1fr)); gap:.2rem 1rem; margin:.65rem 0; }
+.research-dialog details { border:1px solid #d3e2df; border-radius:8px; padding:.65rem .85rem; margin:.65rem 0; }
+.research-dialog summary { cursor:pointer; font-weight:650; }
+.research-dialog textarea { width:100%; padding:.5rem; border:1px solid #a9bfbd; border-radius:6px; font:13px ui-monospace,monospace; resize:vertical; }
+.research-dialog .inline-check { display:flex; gap:.4rem; align-items:center; margin:0; font-size:.9rem; }
+.inline-check input { width:auto; accent-color:#006454; }
+.research-dialog .note { color:#426065; font-size:.88rem; }
+.research-dialog .scroll { max-height:23rem; margin:.5rem 0; }
+.research-dialog pre { white-space:pre-wrap; background:#eef3f2; border-radius:6px; max-height:15rem; overflow:auto; padding:.7rem; }
+.research-metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(145px,1fr)); gap:.6rem; margin:1rem 0; }
+.research-metrics div { padding:.65rem; background:#eef6f4; border:1px solid #d5e8e4; border-radius:8px; }
+.research-metrics strong { display:block; font-size:1.2rem; font-variant-numeric:tabular-nums; }
+.research-metrics small { color:#426065; }
+#researchMap { width:100%; height:min(45vh,510px); background:#eef3f2; display:block; }
+.wide-label { flex:1; }
+#rCdf svg,#eChart svg { width:min(100%,1000px); display:block; }
+#rHospitals input { min-width:6rem; }
+
+#eTrajectory svg { display:block; width:min(100%,1000px); }
+progress { width:min(100%,360px); accent-color:#006454; }
+
+[hidden] { display:none !important; }
+#rPatientTable tbody tr,#rVehicleTable tbody tr { cursor:pointer; }
+#rPatientTable tbody tr:hover,#rVehicleTable tbody tr:hover { background:#eef6f4; }
