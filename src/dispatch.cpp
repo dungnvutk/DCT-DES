@@ -13,6 +13,7 @@
 #include <random>
 #include <stdexcept>
 #include <tuple>
+#include <unordered_map>
 
 #include <interfaces/highs_c_api.h>
 
@@ -48,9 +49,19 @@ void score(const Inputs& in, Result& result) {
 using State=std::array<int,4>;
 struct Candidate { Trip trip; double probability; };
 using Trace=std::tuple<State,int,double>;
+struct SurvivalTable {
+    int curve;
+    std::vector<std::array<double,2>> probabilities;
+    explicit SurvivalTable(const Inputs& in):curve(in.curve),probabilities(2*in.horizon+1){
+        for(int t=0;t<int(probabilities.size());++t)for(int c=0;c<2;++c)probabilities[t][c]=survival(curve,c,t);
+    }
+    double operator()(int triage,int arrival)const{
+        return arrival>=0&&arrival<int(probabilities.size())?probabilities[arrival][triage]:survival(curve,triage,arrival);
+    }
+};
 
 template<typename Choose>
-std::vector<Trip> episode(const Inputs& in,const std::vector<int>& origins,Choose choose) {
+std::vector<Trip> episode(const Inputs& in,const std::vector<int>& origins,const SurvivalTable& probability,Choose choose,bool recordTrips=true) {
     auto demand=in.demand;
     auto beds=in.beds;
     int immediate=0, patients=0;
@@ -61,10 +72,13 @@ std::vector<Trip> episode(const Inputs& in,const std::vector<int>& origins,Choos
     std::priority_queue<Ambulance,std::vector<Ambulance>,std::greater<>> queue;
     for (int i=0;i<static_cast<int>(origins.size());++i) queue.emplace(0,i+1,origins[i]);
     std::vector<Trip> trips;
+    if(recordTrips)trips.reserve(std::min(patients,bedsLeft));
+    std::vector<Candidate> candidates;
+    candidates.reserve(in.demand.size()*2*in.beds.size());
     while (!queue.empty() && patients && bedsLeft) {
         const auto [ready,id,origin]=queue.top();
         queue.pop();
-        std::vector<Candidate> candidates;
+        candidates.clear();
         for (int s=0;s<static_cast<int>(demand.size());++s) {
             const int outbound=in.travel[origin][s], pickup=ready+outbound;
             if (!outbound || pickup>in.horizon) continue;
@@ -72,7 +86,7 @@ std::vector<Trip> episode(const Inputs& in,const std::vector<int>& origins,Choos
                 if (!demand[s][t]) continue;
                 for (int h=0;h<static_cast<int>(beds.size());++h) {
                     const int inbound=in.travel[h][s], arrival=pickup+inbound;
-                    if (beds[h] && inbound) candidates.push_back({{id,s,t,h,pickup,arrival},survival(in.curve,t,arrival)});
+                    if (beds[h] && inbound) candidates.push_back({{id,s,t,h,pickup,arrival},probability(t,arrival)});
                 }
             }
         }
@@ -81,7 +95,7 @@ std::vector<Trip> episode(const Inputs& in,const std::vector<int>& origins,Choos
                           std::min(3,patients*4/total)};
         const auto& selected=choose(state,candidates);
         const auto trip=selected.trip;
-        trips.push_back(trip);
+        if(recordTrips)trips.push_back(trip);
         immediate-=trip.triage==0;
         --patients; --demand[trip.site][trip.triage]; --bedsLeft; --beds[trip.hospital];
         queue.emplace(trip.arrival,id,trip.hospital);
@@ -103,7 +117,7 @@ struct Variable { EventKind kind; int hospital, site, minute, triage; };
 enum RowKind { StartCount, SiteFlow, HospitalFlow, Demand, Capacity };
 struct Model {
     std::vector<Variable> variables;
-    std::map<std::array<int,3>,HighsInt> rows;
+    std::unordered_map<std::array<int,3>,HighsInt,RowKeyHash> rows;
     std::vector<double> costs, bounds, rowLow, rowHigh, coefficients;
     std::vector<HighsInt> starts, indices;
     HighsInt row(RowKind kind,int a,int b,double low,double high) {
@@ -135,14 +149,17 @@ double survival(int curve,int triage,double arrival) {
 Result dispatch(const Inputs& in,int method) {
     const auto start=Clock::now();
     const auto origins=ambulanceOrigins(in);
-    std::map<State,std::array<std::pair<double,int>,3>> values;
+    const SurvivalTable probabilities(in);
+    // Each state has a hospital and three four-valued buckets: direct indexing
+    // replaces tree lookups on the training hot path.
+    std::vector<std::array<std::pair<double,int>,3>> values(in.fleet.size()*64);
+    auto stateIndex=[](const State& state){return ((state[0]*4+state[1])*4+state[2])*4+state[3];};
     auto best=[&](const State& state){
-        const auto at=values.find(state);
-        if (at==values.end()) return 0;
+        const auto& actions=values[stateIndex(state)];
         double maximum=-1;
         int action=0;
         for (int i=0;i<3;++i) {
-            const auto [value,n]=at->second[i];
+            const auto [value,n]=actions[i];
             if (n && value>maximum) { maximum=value; action=i; }
         }
         return action;
@@ -155,23 +172,23 @@ Result dispatch(const Inputs& in,int method) {
         for (int run=0;run<trainingEpisodes;++run) {
             const auto epsilon=0.05+0.55*(1.0-run/(trainingEpisodes-1.0));
             std::vector<Trace> trace;
-            episode(in,origins,[&](const State& state,const auto& candidates) -> const Candidate& {
+            episode(in,origins,probabilities,[&](const State& state,const auto& candidates) -> const Candidate& {
                 const int choice=random(rng)<epsilon?action(rng):best(state);
                 const auto& trip=select(candidates,choice);
                 trace.emplace_back(state,choice,trip.probability);
                 return trip;
-            });
+            },false);
             double future=0;
             for (auto at=trace.rbegin();at!=trace.rend();++at) {
                 const auto& [state,choice,reward]=*at;
                 future+=reward;
-                auto& [value,n]=values[state][choice];
+                auto& [value,n]=values[stateIndex(state)][choice];
                 value+=(future-value)/++n;
             }
         }
     }
     Result result;
-    result.trips=episode(in,origins,[&](const State& state,const auto& candidates) -> const Candidate& {
+    result.trips=episode(in,origins,probabilities,[&](const State& state,const auto& candidates) -> const Candidate& {
         return select(candidates,method==2?best(state):method==3?1:0);
     });
     std::stable_sort(result.trips.begin(),result.trips.end(),[](const auto& a,const auto& b){return a.pickup<b.pickup;});
@@ -189,6 +206,7 @@ Result optimize(const Inputs& in,bool immediateFirst) {
     constexpr auto inf=std::numeric_limits<double>::infinity();
     std::vector<std::vector<bool>> reachable(sites, std::vector<bool>(in.horizon+1));
     Model model;
+    const SurvivalTable probabilities(in);
     for (int h=0;h<hospitals;++h) {
         if (!in.fleet[h]) continue;
         for (int s=0;s<sites;++s) {
@@ -213,7 +231,7 @@ Result optimize(const Inputs& in,bool immediateFirst) {
             }
             const int arrival=t+leg;
             for (int c=0;c<2;++c) {
-                const auto objective=survival(in.curve,c,arrival)*(immediateFirst?(c==0?1000.0:0.01):1.0);
+                const auto objective=probabilities(c,arrival)*(immediateFirst?(c==0?1000.0:0.01):1.0);
                 model.add({Pickup,h,s,t,c},std::min(in.demand[s][c],fleet),-objective,{
                     {model.row(SiteFlow,s,t,-inf,0),1},
                     {model.row(HospitalFlow,h,arrival,-inf,0),-1},

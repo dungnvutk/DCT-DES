@@ -194,6 +194,30 @@ Values are modeled expected survivors. The verifier uses published travel-time m
 
 The native routing and dynamic regression suites passed, including XML import, all five static methods, all three dynamic methods, closures, failures, discoveries, horizon boundaries, consistency between playback and survival comparison, and patient survival models. The port was compiled and tested using GCC, HiGHS and Expat; the local HTTP endpoints were smoke-tested. The full interactive browser workflow and Windows/macOS builds have not been independently tested.
 
+## Performance tuning
+
+The engine reuses road topology between dynamic route queries and invalidates it whenever road access changes. Endpoint searches use both coordinate axes, and Dijkstra stops once all requested targets have been settled. Dynamic heuristic dispatch groups only patients with identical site, triage, and injury time, preserving the original patient-ID tie break. RL training reuses integer-time survival values and dense state storage; time-expanded DCT model construction uses hashed row lookup and cached travel times without changing the MILP objective, constraints, gap tolerance or solve limits.
+
+To run a repeatable synthetic benchmark (five runs, median elapsed time; includes result serialization):
+
+```bash
+cmake --build build --config Release --target performance_benchmark
+./build/performance_benchmark
+```
+
+With a multi-configuration generator such as Visual Studio, run `build/Release/performance_benchmark.exe` instead. The benchmark is optional and not a timing-based CI test.
+
+Measured on the same Linux runner with GCC `-O1`, HiGHS and Expat, comparing the previous and optimized native command-line executables (five interleaved runs, median, including process startup and JSON I/O):
+
+| Synthetic workload | Before | After | Speedup |
+|---|---:|---:|---:|
+| Dynamic Greedy Survival, 42 × 42 grid | 0.221 s | 0.064 s | 3.46× |
+| Dynamic Immediate-first, 42 × 42 grid | 0.223 s | 0.068 s | 3.29× |
+| Static RL, 600 patients | 0.130 s | 0.049 s | 2.66× |
+| Static routing + Greedy Survival, 85 × 85 grid | 0.047 s | 0.039 s | 1.20× |
+
+The benchmark outputs matched exactly after excluding elapsed-runtime fields. Twelve additional mixed-incident scenarios matched all three dynamic policy outputs, and all six published benchmark cases still passed. These are synthetic tests, not performance guarantees for operational maps. DCT and Advanced DCT remain solver-bound on hard instances; a small incident/replan workload showed no reliable speedup. For deployment, build in Release mode; no approximations or fast-math flags were introduced.
+
 ## Reference and limitations
 
 Kilanitis et al. (2026), [Optimal Transportation of Casualties to Hospitals after Multi-Disaster Mass Casualty Incidents](https://doi.org/10.1007/s13753-026-00725-x).

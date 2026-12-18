@@ -2,6 +2,9 @@
 
 #include <array>
 #include <optional>
+#include <memory>
+#include <cstddef>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -27,6 +30,14 @@ inline constexpr std::array<const char*, 5> Methods{
 struct Route {
     double km;
     Line points;
+};
+// Exact row identity; hashing affects lookup speed, never row numbering.
+struct RowKeyHash {
+    std::size_t operator()(const std::array<int,3>& key)const noexcept {
+        std::size_t seed=0;
+        for(int value:key)seed^=std::hash<int>{}(value)+0x9e3779b9u+(seed<<6)+(seed>>2);
+        return seed;
+    }
 };
 using RouteMatrix = std::vector<std::vector<std::optional<Route>>>;
 
@@ -58,6 +69,15 @@ Point point(const Json& value, double maxX, double maxY);
 Json importMap(const Json& geojson);
 Json importOsmXml(const std::string& xml);
 Json runDynamic(const Json& scenario);
+// Build the immutable road topology once; reuse it for subsequent marker queries.
+class RoadNetwork {
+    struct Impl;
+    std::shared_ptr<const Impl> impl;
+public:
+    explicit RoadNetwork(const std::vector<Line>& roads);
+    RouteMatrix routes(double scale, const std::vector<Point>& hospitals,
+                       const std::vector<Point>& sites) const;
+};
 RouteMatrix roadRoutes(const std::vector<Line>& roads, double scale,
                        const std::vector<Point>& hospitals, const std::vector<Point>& sites);
 int minutes(double distance);

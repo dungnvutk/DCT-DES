@@ -55,3 +55,7 @@ add_test(NAME dynamic COMMAND dynamic_test)
 add_executable(patient_models_test test/patient_models.cpp)
 target_link_libraries(patient_models_test PRIVATE dts_engine)
 add_test(NAME patient_models COMMAND patient_models_test)
+
+# Optional manual benchmark; wall-clock numbers are not CI pass/fail thresholds.
+add_executable(performance_benchmark EXCLUDE_FROM_ALL test/performance.cpp)
+target_link_libraries(performance_benchmark PRIVATE dts_engine)

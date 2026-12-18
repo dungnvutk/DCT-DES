@@ -42,6 +42,14 @@ int main(){
     check(string(required(array(required(frames[1],"vehicles"))[0],"phase"))=="pickup","Pickup phase missing");
     check(string(required(array(required(frames[2],"vehicles"))[0],"phase"))=="delivery","Delivery phase missing");
     check(string(required(array(required(frames[4],"vehicles"))[0],"phase"))=="idle","Idle phase missing");
+    // Same-site/triage/injury grouping must retain the smallest patient ID.
+    auto grouped=parse(R"({"map":{"scale":0.1,"roads":[[[0,0],[10,0]]]},"horizon":4,"curve":2,"ccps":[{"position":[10,0],"immediate":4,"delayed":0}],"hospitals":[{"position":[0,0],"ambulances":1,"capacity":1}],"policy":"All","events":[{"kind":"discover","time":0,"id":1,"injury":0,"immediate":2,"delayed":0}]})");
+    auto groups=runDynamic(grouped);
+    for(auto name:{"Greedy Survival","Immediate-first"}){
+        const auto& ps=array(required(required(groups,name),"probabilities"));
+        check(ps.size()==6&&ps[0].get<double>()>0,"Grouped dispatch did not preserve patient ID tie-break");
+        for(size_t i=1;i<ps.size();++i)check(ps[i].get<double>()==0,"Grouped dispatch exceeded hospital capacity");
+    }
     std::cout<<"OSM XML, dynamic incidents, all three policies, playback, CDF probabilities and horizon passed.\n";
   }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }
