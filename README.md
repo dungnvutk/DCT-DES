@@ -7,12 +7,13 @@ The entire simulation engine runs in native C++. A lightweight browser interface
 ## Features
 
 - **Map import:** GeoJSON, OpenStreetMap XML (`.xml` / `.osm`), synthetic road demo, and the Thessaloniki paper example.
-- **Scenario editor:** place casualty collection points (CCPs) and hospitals, configure immediate/delayed casualty counts, ambulance fleets, bed capacities, ambulance capacity metadata, survival severity, and simulation horizon.
+- **Scenario editor:** place casualty collection points (CCPs) and hospitals, configure immediate/delayed casualty counts, ambulance fleets, bed capacities, ambulance capacity, survival severity, and simulation horizon.
 - **Road-network routing:** shortest paths along connected road segments; geographic map scale and travel-time calculation.
 - **Static optimization:** five dispatch methods, ambulance-trip schedules, method comparisons, survival CDFs, and CSV export.
 - **Dynamic evacuation:** interactive playback, timeline, ambulance breakdowns, road closures, newly discovered casualties, and event-triggered reoptimization.
 - **Dynamic survival comparison:** empirical CDFs for Greedy Survival, Advanced DCT and Immediate-first under the same incident schedule.
 - **Patient menu:** plot the DCT, Weibull, and Sacco RPM survival models with zoom, pan and SVG export.
+- **Research tools:** pooled transport, configurable hospital queues, patient-level survival, stochastic incidents and travel, parallel batch experiments, tracking, facility placement search, and GPS travel-time calibration.
 - **Project management:** save and load `.dts` files, including road maps, locations, scenario settings, and static results.
 
 ## Build and run
@@ -66,7 +67,7 @@ Open **http://127.0.0.1:8080** in your browser after starting the executable. Th
 1. Select **Open map** and load a GeoJSON or OSM XML map, or choose one of the examples.
 2. Select **Add CCP**, click a location, and enter immediate and delayed casualty counts.
 3. Select **Add hospital**, click a location, and enter the ambulance count and hospital capacity.
-4. Set the survival severity (default Moderate) and simulation horizon (1–1440 minutes; default 240). Ambulance Capacity defaults to 1 and accepts positive integers; it is stored in the project only. All dispatch methods still transport one patient per trip.
+4. Set the survival severity (default Moderate) and simulation horizon (1–1440 minutes; default 240). Ambulance Capacity defaults to 1. It is used by the opt-in Research engine; original static and dynamic dispatch methods still transport one patient per trip.
 5. Choose a static dispatch method and click **Run simulation**, or click **Compare all** to evaluate every static method.
 6. Click **Dynamic** to simulate disruptions and changing patient demand on an imported road network.
 7. Save the configured scenario as a `.dts` project.
@@ -81,7 +82,7 @@ The **Patient** menu provides three interactive reference graphs:
 | Weibull Survival Model | Four untreated survival curves based on Sun, Argon & Ziya (2018), [doi:10.1287/mnsc.2017.2855](https://doi.org/10.1287/mnsc.2017.2855). |
 | Sacco RPM Survival Model | Thirteen triage-score trajectories (RPM 0–12), based on Sacco et al. (2005), [doi:10.1197/j.aem.2005.04.003](https://doi.org/10.1197/j.aem.2005.04.003), [blunt-trauma probabilities](https://patents.google.com/patent/US20050177393A1/en), and [Wang (2011), Table 3.1](https://d-scholarship.pitt.edu/10651/1/wy_dissertation.pdf). |
 
-The additional models are reference visualizations only; selecting them does not change dispatch scoring. Sacco curves are stepwise and stop at 360 minutes rather than extrapolating. Older projects without ambulance capacity load with the default of 1.
+The additional models in the Patient menu are reference visualizations; selecting a graph does not change original dispatch scoring. Research mode can explicitly select patient-specific models. Sacco curves are stepwise and stop at 360 minutes rather than extrapolating. Older projects without ambulance capacity load with the default of 1.
 
 ### Static dispatch methods
 
@@ -148,6 +149,70 @@ Routing uses bidirectional shortest paths at a constant 35 km/h, including acces
 
 The application can open earlier Python version 3 `.dts` road projects and version 1 paper examples. It reconstructs the road view and scenario but does not restore Python raster layers or old results. Version 2 image-only imported maps require reimporting their original geographic file.
 
+## Extended research workflow
+
+The **Research**, **Experiment**, **Placement**, and **GPS validation** menu buttons provide an opt-in research environment. The original static policies, Advanced DCT dynamic policy, published paper benchmarks, and old project settings are preserved. A routable road map is required for the extended engine. Research settings, hospital resource counts, patient overrides, incidents and ambulance capacity are saved in native `.dts` projects. They do not silently alter the original engines.
+
+### 1. Multi-patient ambulance trips
+
+Set **Ambulance Capacity** (1–1000) and run Research. Each vehicle can load up to that many waiting patients from one casualty collection point and unload them at one hospital. The capacity is enforced at assignment and boarding, and reservations prevent duplicate assignments. Configure loading and unloading duration per batch; optional batch-fill waiting occurs at pickup when seats remain, and can add newly available patients from that CCP before loading. No transfers between ambulances or multi-CCP/multi-hospital stops are modeled.
+
+Research offers four policies:
+- **Greedy Survival**: selects a feasible batch with maximum predicted sum of individual survival probabilities.
+- **Immediate-first**: prioritizes more immediate patients, then predicted survival and arrival time.
+- **Earliest Arrival**: prioritizes the earliest estimated handover.
+- **Batch MILP**: HiGHS integer set-packing/matching over candidate batches for currently idle ambulances, ensuring each vehicle and patient is used at most once and fixed hospital capacity is respected. It is not the original full-horizon DCT or Advanced DCT. Generated candidates use ranked chunks; a two-second solver limit and greedy fallback are reported. This is a heuristic online optimizer, not a guarantee of the globally optimal multi-patient schedule.
+
+### 2. Hospital discrete-event resources
+
+Check **Hospital resources** to enable triage, a priority waiting queue (immediate first, arrival time and patient ID as ties), treatment, recovery and bed release. Each treatment occupies a bed and a medical team; immediate patients also require an operating-room slot in this simplified model. Teams and operating rooms are released when treatment completes, beds after recovery. Temporary bed-capacity reductions do not interrupt existing treatment; new treatment starts only when capacity is available. The scoring timestamp is **treatment initiation** (patients not started by the horizon score zero). If resource mode is off, fixed cumulative admissions capacity is used and scoring occurs at hospital handover (after unloading). Queue prediction at dispatch is approximate and uses current resources, reservations, and mean service time; it is not a forecast of future incidents.
+
+Configure hospital bed counts in the scenario editor, and medical-team/operating-room counts, triage, treatment and recovery times in Research. Zero teams or zero immediate-treatment OR slots can prevent treatment. Occupancy utilization can exceed 100% temporarily after a capacity drop; no patients are forcibly removed.
+
+### 3. Individual patients and heterogeneous road speeds
+
+Research supports model choice and individual initial-patient overrides: DCT severity, Weibull published case, Sacco RPM, injury minutes before start, triage, lifetime multiplier, treatment and recovery durations. Patient IDs are assigned in CCP order, immediate then delayed, prior to overrides. Sacco curves are not extrapolated beyond 360 adjusted minutes; invalid horizons/parameters are rejected. The additional survival curves are illustrative literature models, not validated clinical decision models.
+
+New GeoJSON and OSM imports preserve `road_types` (highway tags) and a local geographic projection. Set base speed and optional speed overrides such as `{"primary":50,"residential":25,"track":15}`. Research uses time-weighted shortest paths and segment-specific travel durations; unclassified/older roads use base speed, short marker access connectors use 35 km/h. Duplicate road segments retain the first class. Original engines continue to use distance-based routing and 35 km/h.
+
+### 4. Stochastic simulation, incidents and tracking
+
+Set a seed and nonzero coefficients of variation (CV) to sample bounded log-normal travel times, loading/unloading/treatment/recovery times and patient lifetime multipliers. The configured mean is the distribution's untruncated mean; samples are bounded to 0.25–4 times the mean, so extreme CVs change the actual sampled mean. Exogenous stochastic ambulance failures and new-casualty discoveries use exponential inter-event times at configurable per-hour rates. They are generated before dispatch and use a separate random stream. Scheduled incidents include road closures, failures, discoveries and temporary hospital bed reductions. Road closure/reopening triggers live route updates; a failed vehicle pauses its current assignment and resumes after repair. On repair/reroute a new deterministic route duration is used; no detailed mechanical model or hidden future event knowledge is assumed.
+
+For instance, a hospital capacity incident is:
+```json
+{"kind":"capacity","time":30,"id":1,"duration":20,"beds_lost":2}
+```
+
+Research results show an interactive minute slider and play/pause, vehicle phase and onboard/reserved patient IDs, hospital queue/bed counts, patient histories and ambulance trip records. Final metrics include survival by triage, arrivals, treatment starts, evacuation and pickup waiting times measured since injury, treatment wait since handover, distance, empty travel, utilization, trips, optimization time and fallbacks. Export full JSON, individual patient CSV, and completed trip CSV. Playback and tracking may be disabled for large experiments.
+
+### 5. Experiment and Monte Carlo
+
+Save the Research assumptions first. Use **Experiment** to sweep total fleet size, ambulance capacity, severity, policies and replication seeds. Fleet counts are allocated proportionally to the initial hospital fleets (or evenly if all are zero). Fixed ambulance-ID incidents are ambiguous with a changing total fleet and are rejected. Each configuration is run with common replication seeds; stochastic travel/service draws made during dispatch are policy-dependent, so seed pairing is not identical leg-by-leg. For the original deterministic engines, select **Original dynamic** or **Original static**, capacity 1, and one replication. Static and dynamic horizon semantics differ, so these modes are kept separate.
+
+The experiment runner is native C++ with up to eight workers. Research batch MILP solves are serialized to avoid concurrent HiGHS scheduler issues; legacy MILP experiments run single-worker. The browser polls progress and may cancel after current runs finish; already completed runs are retained. Up to 10,000 runs per request and 250,000 trajectory sample points. The summary includes mean, sample SD, approximate normal 95% confidence intervals (not reported for a single run), paired survivor-score differences against the first selected policy, final metrics and mean survival trajectories with confidence intervals. Failed runs are surfaced rather than silently treated as zero. Export raw runs, summary CSV, or full JSON (including aggregated trajectories). This is exploratory analysis; use sufficient repetitions and independent validation before drawing research conclusions.
+
+### 6. Facility placement
+
+Use **Placement** to test explicit map-coordinate candidates for one CCP or hospital at a time. The nearest-road-vertex sampler assists candidate entry; the current location is always included. Each candidate is evaluated with the chosen Research policy and seed, preserving casualty counts and other facilities. The best expected-survival result (then arrivals, then smallest relocation) is suggested, and the user must apply it. This is a discrete one-facility candidate search; it is not simultaneous global location-allocation optimization or a physical recommendation about real facilities.
+
+### 7. GPS validation and calibration
+
+Load a CSV with `trip_id,minute,x,y` (projected map coordinates) or `trip_id,minute,longitude,latitude` (new map imported with geographic projection). A `timestamp` column with ISO timestamps may replace minute. The backend compares sampled track distance and duration with the weighted route between trace endpoints, computes time bias/MAE/RMSE, cross-track distance, and time-aligned position RMSE. Every Nth trace is held out from effective-speed calibration; held-out errors are reported separately when holdout traces exist. Apply the calibrated uniform base speed explicitly (clears road-class overrides). Calibrated error estimates use the original route geometry; recalculated routes after applying speed may differ. GPS tracks may contain dwell, noisy positions, or non-shortest routes; this is endpoint-based validation, not full map matching or a fitted clinical survival model. No real GPS data were included or tested.
+
+### Native research endpoints and CLI
+
+All research computation runs in C++20. The web UI uses local JSON endpoints. For reproducible runs without the browser:
+
+```bash
+./build/digital_twin --research scenario.json
+./build/digital_twin --experiment experiment_request.json
+./build/digital_twin --placement placement_request.json
+./build/digital_twin --gps-validation traces_request.json
+```
+
+A research scenario uses normal project fields and optional `research`, `events`, `policy`, `playback`, `details` and `series_step`. Experiment/placement/GPS requests wrap a scenario as `project` and respective configuration as `experiment`, `placement` or `traces`. Saved projects use `research_events` and `research_policy`, which the Research CLI also accepts. An explicit request `events` / `policy` value takes precedence. Open [examples/research_demo.dts](examples/research_demo.dts) from the browser **Open project** menu for a synthetic starter scenario. See [test/research.cpp](test/research.cpp) for executable examples and regression checks.
+
 ## Source structure
 
 | Path | Purpose |
@@ -160,6 +225,8 @@ The application can open earlier Python version 3 `.dts` road projects and versi
 | `src/dispatch.cpp` | Static dispatch methods, HiGHS optimization, and paper benchmark verification. |
 | `src/patient_models.cpp` | Native DCT, Weibull, and RPM reference survival curves. |
 | `src/dynamic.cpp` | Event-driven engine, disruptions, rolling MILP, playback, and patient survival results. |
+| `src/research.cpp`, `src/research.hpp` | Extended event engine, pooled dispatch, weighted road network, hospital resources and tracking. |
+| `src/experiments.cpp`, `src/jobs.cpp` | Native experiment sweeps, background progress/cancellation, placement and GPS validation. |
 | `web/` | Local interactive interface, charts, example maps, and project controls. |
 | `test/` | Native C++ regression tests. |
 | `deps/` | Pinned header-only dependencies. |
@@ -192,7 +259,7 @@ The C++ port reproduced the six DCT and Immediate-first benchmark cases from Tab
 
 Values are modeled expected survivors. The verifier uses published travel-time matrices, checks 40 transported patients per benchmark, and requires an optimal reported solution.
 
-The native routing and dynamic regression suites passed, including XML import, all five static methods, all three dynamic methods, closures, failures, discoveries, horizon boundaries, consistency between playback and survival comparison, and patient survival models. The port was compiled and tested using GCC, HiGHS and Expat; the local HTTP endpoints were smoke-tested. The full interactive browser workflow and Windows/macOS builds have not been independently tested.
+The native routing, dynamic, patient-model and research regression suites passed with GCC, HiGHS and Expat, including all six original paper benchmark cases. Research and asynchronous experiment/cancel, placement and GPS HTTP endpoints were smoke-tested; JavaScript syntax and referenced DOM IDs were checked. A full browser interaction test could not run because Chromium was unavailable in the test environment. Windows/macOS builds have not been independently tested.
 
 ## Performance tuning
 

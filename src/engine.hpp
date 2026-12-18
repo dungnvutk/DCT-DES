@@ -28,8 +28,10 @@ inline constexpr std::array<const char*, 5> Methods{
 };
 
 struct Route {
-    double km;
-    Line points;
+    double km=0;
+    Line points{};
+    double travelMinutes = 0; // weighted routes only
+    std::vector<double> segmentMinutes{};
 };
 // Exact row identity; hashing affects lookup speed, never row numbering.
 struct RowKeyHash {
@@ -75,6 +77,7 @@ class RoadNetwork {
     std::shared_ptr<const Impl> impl;
 public:
     explicit RoadNetwork(const std::vector<Line>& roads);
+    RoadNetwork(const std::vector<Line>& roads,const std::vector<double>& speeds);
     RouteMatrix routes(double scale, const std::vector<Point>& hospitals,
                        const std::vector<Point>& sites) const;
 };
@@ -89,5 +92,13 @@ Result dispatch(const Inputs& inputs, int method);
 Result optimize(const Inputs& inputs, bool immediateFirst);
 Json runScenario(const Json& scenario);
 void verifyPaper();
+Json runResearch(const Json& request);
+Json runExperiments(const Json& request);
+Json runExperimentsControlled(const Json& request,const std::function<void(int,int)>& progress,const std::function<bool()>& cancelled);
+Json startExperiment(const Json& request);
+Json experimentStatus(const Json& request);
+Json cancelExperiment(const Json& request);
+Json optimizePlacement(const Json& request);
+Json validateGps(const Json& request);
 }
 
