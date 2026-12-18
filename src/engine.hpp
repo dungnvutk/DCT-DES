@@ -17,6 +17,7 @@ using Line = std::vector<Point>;
 inline constexpr double Speed = 35.0;
 inline constexpr double AccessKm = 0.25;
 inline constexpr int Horizon = 240;
+inline constexpr int DefaultCurve = 2;
 inline constexpr double Width = 1715;
 inline constexpr double Height = 810;
 inline constexpr std::array<const char*, 5> Methods{
@@ -33,7 +34,7 @@ struct Inputs {
     std::vector<std::vector<int>> travel; // Zero denotes an unreachable pair.
     std::vector<std::array<int, 2>> demand;
     std::vector<int> beds, fleet;
-    int curve;
+    int curve = DefaultCurve;
     int horizon = Horizon;
 };
 struct Trip {
@@ -61,6 +62,9 @@ RouteMatrix roadRoutes(const std::vector<Line>& roads, double scale,
                        const std::vector<Point>& hospitals, const std::vector<Point>& sites);
 int minutes(double distance);
 double survival(int curve, int triage, double arrival);
+double weibullSurvival(int etaCase,int triage,double elapsed);
+double rpmSurvival(int rpm,double elapsed);
+Json patientModels(const Json& request);
 Result dispatch(const Inputs& inputs, int method);
 Result optimize(const Inputs& inputs, bool immediateFirst);
 Json runScenario(const Json& scenario);

@@ -7,11 +7,12 @@ The entire simulation engine runs in native C++. A lightweight browser interface
 ## Features
 
 - **Map import:** GeoJSON, OpenStreetMap XML (`.xml` / `.osm`), synthetic road demo, and the Thessaloniki paper example.
-- **Scenario editor:** place casualty collection points (CCPs) and hospitals, configure immediate/delayed casualty counts, ambulance fleets, bed capacities, survival severity, and simulation horizon.
+- **Scenario editor:** place casualty collection points (CCPs) and hospitals, configure immediate/delayed casualty counts, ambulance fleets, bed capacities, ambulance capacity metadata, survival severity, and simulation horizon.
 - **Road-network routing:** shortest paths along connected road segments; geographic map scale and travel-time calculation.
 - **Static optimization:** five dispatch methods, ambulance-trip schedules, method comparisons, survival CDFs, and CSV export.
 - **Dynamic evacuation:** interactive playback, timeline, ambulance breakdowns, road closures, newly discovered casualties, and event-triggered reoptimization.
-- **Dynamic survival comparison:** empirical CDFs for Greedy Survival and Advanced DCT under the same incident schedule.
+- **Dynamic survival comparison:** empirical CDFs for Greedy Survival, Advanced DCT and Immediate-first under the same incident schedule.
+- **Patient menu:** plot the DCT, Weibull, and Sacco RPM survival models with zoom, pan and SVG export.
 - **Project management:** save and load `.dts` files, including road maps, locations, scenario settings, and static results.
 
 ## Build and run
@@ -65,10 +66,22 @@ Open **http://127.0.0.1:8080** in your browser after starting the executable. Th
 1. Select **Open map** and load a GeoJSON or OSM XML map, or choose one of the examples.
 2. Select **Add CCP**, click a location, and enter immediate and delayed casualty counts.
 3. Select **Add hospital**, click a location, and enter the ambulance count and hospital capacity.
-4. Set the survival severity and simulation horizon (1–1440 minutes; default 240).
+4. Set the survival severity (default Moderate) and simulation horizon (1–1440 minutes; default 240). Ambulance Capacity defaults to 1 and accepts positive integers; it is stored in the project only. All dispatch methods still transport one patient per trip.
 5. Choose a static dispatch method and click **Run simulation**, or click **Compare all** to evaluate every static method.
 6. Click **Dynamic** to simulate disruptions and changing patient demand on an imported road network.
 7. Save the configured scenario as a `.dts` project.
+
+### Patient survival models
+
+The **Patient** menu provides three interactive reference graphs:
+
+| Model | Curves |
+|---|---|
+| DCT Survival Model | Six scaled log-logistic Immediate/Delayed × Low/Moderate/High curves, used by dispatch. |
+| Weibull Survival Model | Four untreated survival curves based on Sun, Argon & Ziya (2018), [doi:10.1287/mnsc.2017.2855](https://doi.org/10.1287/mnsc.2017.2855). |
+| Sacco RPM Survival Model | Thirteen triage-score trajectories (RPM 0–12), based on Sacco et al. (2005), [doi:10.1197/j.aem.2005.04.003](https://doi.org/10.1197/j.aem.2005.04.003), [blunt-trauma probabilities](https://patents.google.com/patent/US20050177393A1/en), and [Wang (2011), Table 3.1](https://d-scholarship.pitt.edu/10651/1/wy_dissertation.pdf). |
+
+The additional models are reference visualizations only; selecting them does not change dispatch scoring. Sacco curves are stepwise and stop at 360 minutes rather than extrapolating. Older projects without ambulance capacity load with the default of 1.
 
 ### Static dispatch methods
 
@@ -91,6 +104,7 @@ The Dynamic window simulates individual ambulances and patients under scheduled 
 | Policy | Description |
 |---|---|
 | **Greedy Survival** (default) | Reactive dispatch using predicted patient survival and current road access. |
+| **Immediate-first** | Reactive dispatch prioritizing immediate casualties, then earliest predicted arrival. |
 | **Advanced DCT** | Event-triggered rolling-horizon MILP that reoptimizes the remaining evacuation plan, including ambulance positions and onboard patients. |
 
 ### Controls and incidents
@@ -107,9 +121,11 @@ Incident IDs are one-based. Times are absolute simulation minutes. Repair and re
 
 Advanced DCT reoptimizes at relevant disruptions and uses a five-second MILP solve limit per replan. Feasible incumbents are accepted; solver failure can trigger a reported greedy fallback. Greedy Survival uses continuous travel times, while Advanced DCT rounds each planned travel leg to whole minutes.
 
+The dynamic map legend identifies ambulances by driving-to-pickup, transporting, idle, failed or stranded state, and identifies casualty collection points and hospitals.
+
 ### Survival CDF
 
-Click **Survival CDF** to compare both dynamic policies from minute zero to the same observation horizon, using identical initial inputs and scheduled incidents.
+Click **Survival CDF** to compare all three dynamic policies from minute zero to the same observation horizon, using identical initial inputs and scheduled incidents.
 
 - **Horizontal axis:** survival probability at hospital arrival.
 - **Vertical axis:** cumulative percentage of all patients.
@@ -142,6 +158,7 @@ The application can open earlier Python version 3 `.dts` road projects and versi
 | `src/osm_xml.cpp` | OpenStreetMap XML import. |
 | `src/scenario.cpp` | Scenario validation and static simulation workflow. |
 | `src/dispatch.cpp` | Static dispatch methods, HiGHS optimization, and paper benchmark verification. |
+| `src/patient_models.cpp` | Native DCT, Weibull, and RPM reference survival curves. |
 | `src/dynamic.cpp` | Event-driven engine, disruptions, rolling MILP, playback, and patient survival results. |
 | `web/` | Local interactive interface, charts, example maps, and project controls. |
 | `test/` | Native C++ regression tests. |
@@ -158,7 +175,7 @@ The application can open earlier Python version 3 `.dts` road projects and versi
 ./build/digital_twin --verify-paper
 ```
 
-The map commands emit normalized JSON geometry. The static run accepts native C++ projects with `"method": "All"` to evaluate all five methods. Dynamic inputs use the scenario fields plus `"policy"` (Greedy Survival, Advanced DCT, or All) and an optional `"events"` array. See [test/dynamic.cpp](test/dynamic.cpp) for an executable sample with incidents.
+The map commands emit normalized JSON geometry. The static run accepts native C++ projects with `"method": "All"` to evaluate all five methods. Dynamic inputs use the scenario fields plus `"policy"` (Greedy Survival, Advanced DCT, Immediate-first, or All) and an optional `"events"` array. See [test/dynamic.cpp](test/dynamic.cpp) for an executable sample with incidents.
 
 ## Research verification
 
@@ -175,7 +192,7 @@ The C++ port reproduced the six DCT and Immediate-first benchmark cases from Tab
 
 Values are modeled expected survivors. The verifier uses published travel-time matrices, checks 40 transported patients per benchmark, and requires an optimal reported solution.
 
-The native routing and dynamic regression suites passed, including XML import, all five static methods, both dynamic methods, closures, failures, discoveries, horizon boundaries, and consistency between playback and survival comparison. The port was compiled and tested using GCC, HiGHS and Expat; the local HTTP endpoints were smoke-tested. The full interactive browser workflow and Windows/macOS builds have not been independently tested.
+The native routing and dynamic regression suites passed, including XML import, all five static methods, all three dynamic methods, closures, failures, discoveries, horizon boundaries, consistency between playback and survival comparison, and patient survival models. The port was compiled and tested using GCC, HiGHS and Expat; the local HTTP endpoints were smoke-tested. The full interactive browser workflow and Windows/macOS builds have not been independently tested.
 
 ## Reference and limitations
 

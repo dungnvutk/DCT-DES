@@ -57,3 +57,9 @@ dialog::backdrop { background: #142d37aa; }
 .incident-controls input { width:76px; }
 #timeline { width:100%; }
 #dynamicCdf svg, #staticCdf svg { display:block; width:min(100%,820px); height:auto; }
+
+#patientMenu { width: auto; max-width: 19rem; color:#17383e; cursor:pointer; font-weight:600; }
+label small { color:#426065; font-weight:400; }
+.patient-dialog { width:min(95vw,1120px); max-width:95vw; max-height:94vh; overflow:auto; }
+#patientChart svg { display:block; width:100%; height:auto; }
+#patientNote { color:#426065; font-size:.9rem; margin:.3rem 0 .8rem; }
