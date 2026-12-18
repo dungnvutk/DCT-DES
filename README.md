@@ -329,6 +329,26 @@ Measured on the same Linux runner with GCC `-O1`, HiGHS and Expat, comparing the
 
 The benchmark outputs matched exactly after excluding elapsed-runtime fields. Twelve additional mixed-incident scenarios matched the three pre-RL dynamic policy outputs, and all six published benchmark cases still passed. These are synthetic tests, not performance guarantees for operational maps. DCT and Advanced DCT remain solver-bound on hard instances; a small incident/replan workload showed no reliable speedup. For deployment, build in Release mode; no approximations or fast-math flags were introduced.
 
+### Extended-incident runtime optimization
+
+The current engine additionally builds an exact nearest-edge bounding-volume index and immutable weighted adjacency graph once per road-network revision. Routing queries create only a local overlay for edges split by marker projection, preserve the original edge/node ordering and tie-breaks, and reuse the base adjacency everywhere else. Full closures and speed restrictions still invalidate the topology and pair-route cache.
+
+Research dispatch computes each site's hospital/triage queue estimate once per candidate arrival, uses partial sorting for the best non-MILP batch, and reuses candidate rankings for colocated idle ambulances within one unchanged dispatch pass. Playback and summary JSON arrays are transferred through PicoJSON's public swap API instead of copying whole frame/result trees; vendored dependencies remain unchanged. Experiment workers reuse private project copies and restore the original hospital fleet allocation before each fleet-sweep run.
+
+Measured against the previous main branch (PR #6), with both builds compiled using GCC C++20 `-O3` and the same HiGHS/Expat libraries. Medians of five interleaved command-line runs including startup, JSON parsing and serialization; the 24-run experiment used three interleaved repetitions. These are synthetic grids, not operational performance guarantees.
+
+| Workload | Previous | Optimized | Speedup |
+|---|---:|---:|---:|
+| Dynamic Greedy Survival, 42 × 42, playback | 0.091 s | 0.035 s | 2.60× |
+| Dynamic Immediate-first, 42 × 42, off-node markers, playback | 0.096 s | 0.038 s | 2.54× |
+| Dynamic Greedy Survival, 85 × 85, mixed incidents, summary | 0.745 s | 0.265 s | 2.81× |
+| Dynamic RL, 42 × 42, 25 training episodes | 0.115 s | 0.053 s | 2.17× |
+| Research Greedy Survival, 42 × 42, 600 patients, playback | 0.241 s | 0.087 s | 2.78× |
+| Research Greedy Survival, 85 × 85, 600 patients, summary | 0.210 s | 0.082 s | 2.55× |
+| Research experiment, 24 runs, 2 workers | 0.442 s | 0.188 s | 2.35× |
+
+The before/after simulation payloads matched exactly apart from runtime measurements. A separate comparison of 4,000 weighted and unweighted route queries also matched exactly, including path coordinates and segment durations. All eight Dynamic/Research policies matched on a mixed-incident scenario; the native regression suites and six published DCT benchmark cases passed. The optional benchmark executable now also covers off-node markers, road restrictions, larger batches and Research playback/summary. MILP solves remain solver-bound when model size or complexity dominates (a small Advanced DCT incident workload showed only ~1.01× speedup); no solver settings, simulation assumptions or survival curves were relaxed.
+
 ## Reference and limitations
 
 Kilanitis et al. (2026), [Optimal Transportation of Casualties to Hospitals after Multi-Disaster Mass Casualty Incidents](https://doi.org/10.1007/s13753-026-00725-x).

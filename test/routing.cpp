@@ -32,6 +32,23 @@ void routeTests() {
     const auto again=reused.routes(.01,{{0,20}},{{25,50}});
     const auto fresh=roadRoutes(roads,.01,{{0,20}},{{25,50}});
     check(again[0][0]&&fresh[0][0]&&again[0][0]->km==fresh[0][0]->km&&again[0][0]->points==fresh[0][0]->points,"Reusable topology leaked marker splits");
+    // The spatial index must resolve equal-distance snaps by original edge ID,
+    // even when the equal candidates reside in different BVH leaves.
+    std::vector<Line> parallel{{{0,0},{100,0}},{{0,2},{100,2}}};
+    for(int i=0;i<24;++i)parallel.push_back({{200.+i*10,0},{200.+i*10,2}});
+    const RoadNetwork indexed(parallel);
+    auto tie=indexed.routes(.01,{{0,0},{0,2}},{{50,1}});
+    check(tie[0][0]&&!tie[1][0],"Equidistant snap did not preserve original road priority");
+    // Two distinct new marker nodes on one weighted edge, plus duplicate
+    // fractions, must use exact route geometry and segment travel times.
+    const RoadNetwork weighted({{{0,0},{100,0}},{{100,0},{100,100}}},{20,40});
+    auto weightedSplit=weighted.routes(.01,{{50,1},{75,0}},{{25,0},{25,1},{100,50}});
+    const auto& w=weightedSplit[0][0];
+    check(w&&std::abs(w->km-.26)<1e-12&&std::abs(w->travelMinutes-(.25*60/20+.01*60/35))<1e-12,"Weighted split time or distance changed");
+    check(w->points==Line{{25,0},{50,0},{50,1}}&&w->segmentMinutes.size()==2,"Weighted split geometry changed");
+    check(weightedSplit[1][2]&&std::abs(weightedSplit[1][2]->travelMinutes-(.25*60/20+.5*60/40))<1e-12,"Multi-edge overlay lost segment speeds");
+    auto noSplits=weighted.routes(.01,{{0,0}},{{100,100}});
+    check(noSplits[0][0]&&std::abs(noSplits[0][0]->travelMinutes-4.5)<1e-12,"Query-local overlay leaked into base graph");
     const auto empty=roadRoutes({},0.01,{{55,0}},{{45,0}});
     check(!empty[0][0],"An empty network produced a route");
 }

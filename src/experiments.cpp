@@ -1,4 +1,5 @@
 #include "research.hpp"
+#include "output_json.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -46,7 +47,7 @@ void setFleet(Json& project,int fleet){
         hs[i].get<Object>()["ambulances"]=num(n);residuals.emplace_back(-(exact-n),i);}
     std::sort(residuals.begin(),residuals.end());for(int i=0;i<fleet-assigned;++i){auto& a=hs[residuals[i].second].get<Object>().at("ambulances");double n=a.get<double>()+1;if(n>100)throw std::runtime_error("Fleet sweep exceeds hospital limit");a=num(n);}
 }
-Json legacyMetrics(Json task,const std::string& policy,bool staticMode=false){
+Json legacyMetrics(Json& task,const std::string& policy,bool staticMode=false){
     if(!staticMode){
         task.get<Object>()["policy"]=Json(policy);task.get<Object>()["summary_only"]=Json(true);
         if(!task.contains("events")&&task.contains("research_events"))task.get<Object>()["events"]=required(task,"research_events");
@@ -108,15 +109,19 @@ Json runExperimentsControlled(const Json& request,const std::function<void(int,i
     std::vector<Json> rows(jobs.size());std::atomic<size_t> next=0;std::atomic<int> completed=0;
     std::vector<std::jthread> pool;
     for(int w=0;w<std::min<int>(workers,jobs.size());++w)pool.emplace_back([&]{
+        // Reuse a private project per worker instead of copying the entire
+        // road map for every replication. Restore the original fleet before
+        // each sweep so proportional allocation cannot drift across jobs.
+        std::optional<Json> workerProject;
         while(true){if(cancelled&&cancelled())break;size_t i=next.fetch_add(1);if(i>=jobs.size())break;auto& j=jobs[i];
             Object row{{"fleet",j.fleet<0?Json():num(j.fleet)},{"capacity",num(j.cap)},{"curve",num(j.curve)},{"seed",num(j.seed)},{"replication",num(j.rep+1)},{"policy",Json(j.policy)}};
-            try{auto p=project;auto& o=p.get<Object>();setFleet(p,j.fleet);o["ambulance_capacity"]=num(j.cap);o["curve"]=num(j.curve);o["policy"]=Json(j.policy);o["playback"]=Json(false);o["details"]=Json(false);o["series_step"]=num(seriesStep);
-                auto cfg=settings(p).get<Object>();cfg["seed"]=num(j.seed);o["research"]=Json(std::move(cfg));
-                if(legacy)row["metrics"]=legacyMetrics(p,j.policy,mode=="legacy_static");
-                else {auto r=runResearch(p);row["metrics"]=std::move(r.get<Object>().at("metrics"));row["trajectory"]=std::move(r.get<Object>().at("trajectory"));}
+            try{if(!workerProject)workerProject.emplace(project);auto& p=*workerProject;auto& o=p.get<Object>();if(j.fleet>=0)o["hospitals"]=required(project,"hospitals");setFleet(p,j.fleet);o["ambulance_capacity"]=num(j.cap);o["curve"]=num(j.curve);o["policy"]=Json(j.policy);o["playback"]=Json(false);o["details"]=Json(false);o["series_step"]=num(seriesStep);
+                auto cfg=settings(project).get<Object>();cfg["seed"]=num(j.seed);output::put(o,"research",output::take(std::move(cfg)));
+                if(legacy)output::put(row,"metrics",legacyMetrics(p,j.policy,mode=="legacy_static"));
+                else {auto r=runResearch(p);row["metrics"].swap(r.get<Object>().at("metrics"));row["trajectory"].swap(r.get<Object>().at("trajectory"));}
                 row["error"]=Json();
             }catch(const std::exception& e){row["error"]=Json(std::string(e.what()));}
-            rows[i]=Json(std::move(row));int done=++completed;if(progress)progress(done,int(count));
+            auto out=output::take(std::move(row));rows[i].swap(out);int done=++completed;if(progress)progress(done,int(count));
         }
     });
     pool.clear(); // jthread joins all workers before accessing result rows
@@ -137,8 +142,10 @@ Json runExperimentsControlled(const Json& request,const std::function<void(int,i
         Array trajectory;for(auto& [minute,b]:g.trajectory)trajectory.emplace_back(Object{{"minute",num(minute)},{"score",b[0].json()},{"arrived",b[1].json()},{"treated",b[2].json()},{"total",b[3].json()}});
         summary.emplace_back(Object{{"fleet",fleet<0?Json():num(fleet)},{"capacity",num(cap)},{"curve",num(curve)},{"policy",Json(policy)},{"failures",num(g.failures)},{"metrics",Json(std::move(ms))},{"trajectory",Json(std::move(trajectory))}});}
     rows.erase(std::remove_if(rows.begin(),rows.end(),[](const Json& r){return !r.is<Object>();}),rows.end());
-    return Json(Object{{"count",num(count)},{"completed",num(rows.size())},{"cancelled",Json(rows.size()!=count)},{"mode",Json(mode)},{"failed",num(failed)},{"baseline_policy",Json(policies.front())},{"summary",Json(std::move(summary))},{"runs",Json(std::move(rows))},
-        {"interval",Json("Approximate normal 95% interval for the mean; paired score differences use common replication seeds. Stochastic travel draws are policy-dependent.")}});
+    Object out{{"count",num(count)},{"completed",num(rows.size())},{"cancelled",Json(rows.size()!=count)},{"mode",Json(mode)},{"failed",num(failed)},{"baseline_policy",Json(policies.front())},
+        {"interval",Json("Approximate normal 95% interval for the mean; paired score differences use common replication seeds. Stochastic travel draws are policy-dependent.")}};
+    output::put(out,"summary",output::take(std::move(summary)));output::put(out,"runs",output::take(std::move(rows)));
+    return output::take(std::move(out));
 }
 Json runExperiments(const Json& request){return runExperimentsControlled(request,{},{});}
 Json optimizePlacement(const Json& request){

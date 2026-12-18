@@ -1,4 +1,5 @@
 #include "research.hpp"
+#include "output_json.hpp"
 #include <interfaces/highs_c_api.h>
 #include <algorithm>
 #include <chrono>
@@ -268,11 +269,14 @@ struct Engine {
                 const auto& b=map.route(sites[s],z.position);if(!b)continue;
                 double arrival=now+a->travelMinutes+loading+b->travelMinutes+unloading+(capacity>1&&int(waiting[s].size())<limit?batchWait:0);
                 if(arrival>horizon)continue;
-                std::vector<std::tuple<double,double,int>> rank;
-                for(int p:waiting[s]){auto& q=patients[p];double eval=estimatedStart(h,q.triage,arrival);
+                std::vector<std::tuple<double,double,int>> rank;rank.reserve(waiting[s].size());
+                const std::array<double,2> evaluation{estimatedStart(h,0,arrival),estimatedStart(h,1,arrival)};
+                for(int p:waiting[s]){auto& q=patients[p];double eval=evaluation[q.triage];
                     if(!std::isfinite(eval)||eval>horizon)continue;
                     double prob=probability(q,eval);rank.emplace_back(policy=="Immediate-first"?q.triage:-prob,-prob,p);}
-                std::sort(rank.begin(),rank.end());if(rank.empty())continue;
+                if(rank.empty())continue;
+                if(policy=="Batch MILP"||rank.size()<=size_t(limit))std::sort(rank.begin(),rank.end());
+                else std::partial_sort(rank.begin(),rank.begin()+limit,rank.end());
                 // Candidate batches include disjoint chunks so the matching optimizer can assign several vehicles.
                 int chunks=policy=="Batch MILP"?std::min<int>(int(vehicles.size()),(rank.size()+limit-1)/limit):1;
                 for(int k=0;k<chunks;++k){Candidate c{i,s,h,{},0,arrival,0};
@@ -332,7 +336,16 @@ struct Engine {
         for(int p=0;p<int(patients.size());++p)if(patients[p].state==PState::Waiting)waiting[patients[p].site].push_back(p);
         if(std::all_of(waiting.begin(),waiting.end(),[](auto& v){return v.empty();}))return;
         auto collect=[&](){std::vector<Candidate> all;
-            for(int i=0;i<int(vehicles.size());++i)if(vehicles[i].phase==Phase::Idle){auto cs=candidates(i,waiting);for(auto& c:cs)all.push_back(std::move(c));if(all.size()>10000)break;}
+            // Waiting patients, queue estimates and hospital reservations are
+            // invariant within a collect pass. Co-located idle vehicles have
+            // identical candidates apart from their ID. Rebuild after launch.
+            std::map<Point,std::vector<Candidate>> byOrigin;
+            for(int i=0;i<int(vehicles.size());++i)if(vehicles[i].phase==Phase::Idle){
+                auto [it,inserted]=byOrigin.try_emplace(vehicles[i].position);
+                if(inserted)it->second=candidates(i,waiting);
+                for(const auto& c:it->second){all.push_back(c);all.back().vehicle=i;}
+                if(all.size()>10000)break;
+            }
             return all;};
         bool launched=false;
         while(true){auto all=collect();if(all.empty())break;std::vector<int> selected;
@@ -476,7 +489,10 @@ struct Engine {
         for(const auto& z:hospitals){treated+=z.started;arrived+=z.arrived;h.emplace_back(Object{{"beds",num(z.capacity())},{"shutdown",Json(z.shutdowns>0)},{"teams",num(z.teamCapacity())},{"ors",num(z.orCapacity())},{"occupied",num(z.occupied)},{"active",num(z.active)},{"queued",num(z.queue.size())},{"arrived",num(z.arrived)},{"treated",num(z.started)}});}
         for(size_t i=0;i<map.closed.size();++i)if(map.closed[i])blocked.push_back(num(i+1));
         for(const auto& p:patients)score+=p.prob;
-        return Json(Object{{"minute",num(now)},{"vehicles",Json(std::move(a))},{"hospitals",Json(std::move(h))},{"closed",Json(std::move(blocked))},{"slowdowns",map.slowdowns.json()},{"ccps",Json(std::move(ccps))},{"communication_down",Json(communications>0)},{"transfers",num(transfers)},{"deteriorations",num(deteriorations)},{"admitted",num(arrived)},{"treated",num(treated)},{"total",num(patients.size())},{"score",num(score)},{"replans",num(solves)},{"fallbacks",num(fallbacks)}});
+        Object out{{"minute",num(now)},{"slowdowns",map.slowdowns.json()},{"communication_down",Json(communications>0)},{"transfers",num(transfers)},{"deteriorations",num(deteriorations)},{"admitted",num(arrived)},{"treated",num(treated)},{"total",num(patients.size())},{"score",num(score)},{"replans",num(solves)},{"fallbacks",num(fallbacks)}};
+        output::put(out,"vehicles",output::take(std::move(a)));output::put(out,"hospitals",output::take(std::move(h)));
+        output::put(out,"closed",output::take(std::move(blocked)));output::put(out,"ccps",output::take(std::move(ccps)));
+        return output::take(std::move(out));
     }
     void until(double limit){
         while(!queue.empty()&&queue.top().e.time<=limit){double t=queue.top().e.time;advance(t);
@@ -488,7 +504,7 @@ struct Engine {
         auto start=Clock::now();if(queue.empty()||queue.top().e.time>0){beginTreatments();dispatch();}
         auto observe=[&](){double score=0;int arrived=0,treated=0;for(const auto& p:patients){score+=p.prob;arrived+=p.arrival>=0;treated+=p.treated>=0;}
             trajectory.emplace_back(Array{num(now),num(score),num(arrived),num(treated),num(patients.size())});};
-        if(frames){for(int t=0;t<=horizon;++t){until(t);snapshots.push_back(frame());if(seriesStep&&(t%seriesStep==0||t==horizon))observe();}}
+        if(frames){snapshots.reserve(horizon+1);for(int t=0;t<=horizon;++t){until(t);output::append(snapshots,frame());if(seriesStep&&(t%seriesStep==0||t==horizon))observe();}}
         else if(seriesStep){for(int t=0;t<horizon;t+=seriesStep){until(t);observe();}until(horizon);observe();}
         else until(horizon);
         Array probs,patientRows,vehicleRows,segmentRows;double availableMinutes=0,score=0,immediateScore=0,delayedScore=0,evac=0,maxEvac=0,wait=0,treatWait=0,dist=0,empty=0,busy=0,occup=0,capMinutes=0;int arrived=0,treated=0,picked=0,trips=0,immediate=0,delayed=0;
@@ -504,7 +520,13 @@ struct Engine {
         if(frames)for(auto& s:map.segments)segmentRows.emplace_back(Array{xy(s[0]),xy(s[1])});
         Json metrics(Object{{"score",num(score)},{"immediate_score",num(immediateScore)},{"delayed_score",num(delayedScore)},{"immediate_total",num(immediate)},{"delayed_total",num(delayed)},{"total",num(patients.size())},{"arrived",num(arrived)},{"treated",num(treated)},{"mean_evacuation",arrived?num(evac/arrived):Json()},{"max_evacuation",arrived?num(maxEvac):Json()},{"mean_pickup_wait",picked?num(wait/picked):Json()},{"mean_treatment_wait",treated?num(treatWait/treated):Json()},
             {"vehicle_utilization",num(availableMinutes>0?busy/availableMinutes:0)},{"transfers",num(transfers)},{"deteriorations",num(deteriorations)},{"ambulances",num(vehicles.size())},{"ccps",num(sites.size())},{"hospital_utilization",resources&&capMinutes>0?num(occup/capMinutes):Json()},{"distance_km",num(dist)},{"empty_km",num(empty)},{"trips",num(trips)},{"dispatch_rounds",num(dispatchRounds)},{"solves",num(solves)},{"fallbacks",num(fallbacks)},{"solver_seconds",num(solverSeconds)},{"seconds",num(std::chrono::duration<double>(Clock::now()-start).count())}});
-        return Json(Object{{"policy",Json(policy)},{"seed",num(seed)},{"scoring",Json(resources?"treatment initiation":"hospital handover")},{"metrics",std::move(metrics)},{"final",frame()},{"probabilities",Json(std::move(probs))},{"frames",Json(std::move(snapshots))},{"trajectory",Json(std::move(trajectory))},{"patients",Json(std::move(patientRows))},{"ambulances",Json(std::move(vehicleRows))},{"trips",Json(std::move(tripLog))},{"segments",Json(std::move(segmentRows))},{"log",Json(std::move(logs))}});
+        Object out{{"policy",Json(policy)},{"seed",num(seed)},{"scoring",Json(resources?"treatment initiation":"hospital handover")}};
+        out["metrics"].swap(metrics);output::put(out,"final",frame());
+        output::put(out,"probabilities",output::take(std::move(probs)));output::put(out,"frames",output::take(std::move(snapshots)));
+        output::put(out,"trajectory",output::take(std::move(trajectory)));output::put(out,"patients",output::take(std::move(patientRows)));
+        output::put(out,"ambulances",output::take(std::move(vehicleRows)));output::put(out,"trips",output::take(std::move(tripLog)));
+        output::put(out,"segments",output::take(std::move(segmentRows)));output::put(out,"log",output::take(std::move(logs)));
+        return output::take(std::move(out));
     }
 };
 }
