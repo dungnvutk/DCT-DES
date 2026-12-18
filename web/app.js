@@ -494,12 +494,12 @@ function staticCdf(){
   cdfPlot(container,entries,"Survival CDF — untransported = 0%");
 }
 const phaseStyles={pickup:["#16a34a","Driving to patient"],delivery:["#2563eb","Transporting patient"],
-  idle:["#9ca3af","Idle (no assignment)"],stranded:["#eab308","Stranded / blocked"],failed:["#dc2626","Broken down"]};
+  idle:["#9ca3af","Idle (no assignment)"],stranded:["#eab308","Stranded / blocked"],failed:["#dc2626","Broken down"],rescue:["#7c3aed","Driving to rescue"],transfer:["#a855f7","Transferring patients"],refueling:["#8b5e34","Refueling"]};
 function dynamicLegend(map){
-  const g=svg("g",{"data-legend":"true",transform:"translate(1390 558)"});
+  const g=svg("g",{"data-legend":"true",transform:"translate(1390 420)"});
   const entries=[...Object.values(phaseStyles).map(([color,label])=>[color,label,"rect"]),
-    ["#d55e00","Casualty collection point","circle"],["#0072b2","Hospital","circle"],["#bf1626","Closed road","line"]];
-  g.append(svg("rect",{width:310,height:239,rx:7,fill:"#fff",stroke:"#a9b9bd"}));
+    ["#d55e00","Casualty collection point","circle"],["#0072b2","Hospital","circle"],["#bf1626","Closed road","line"],["#f59e0b","Reduced road speed","line"],["#dc2626","Hospital shut down","circle"]];
+  g.append(svg("rect",{width:310,height:entries.length*29+7,rx:7,fill:"#fff",stroke:"#a9b9bd"}));
   entries.forEach(([color,label,shape],i)=>{
     const y=21+i*29;
     if(shape==="rect")g.append(svg("rect",{x:12,y:y-8,width:16,height:16,fill:color}));
@@ -511,27 +511,89 @@ function dynamicLegend(map){
 let dynProject=null, incidents=[], replay=null, tick=null, dynBusy=false, dynGeneration=0, segments=[];
 function stopPlayback(){if(tick!==null)clearInterval(tick);tick=null;$("playDynamic").textContent="Play";}
 function roadSegments(roads){const seen=new Set(),out=[];const lt=(a,b)=>a[0]<b[0]||(a[0]===b[0]&&a[1]<b[1]);for(const line of roads)for(let i=1;i<line.length;i++){let a=line[i-1],b=line[i];if(a[0]===b[0]&&a[1]===b[1])continue;if(lt(b,a))[a,b]=[b,a];const key=JSON.stringify([a,b]);if(!seen.has(key)){seen.add(key);out.push([a,b]);}}return out;}
+// Shared incident form schema keeps both panels and the native JSON API aligned.
+const incidentSpecs={
+  failure:{target:"Ambulance ID",fields:["duration"],hint:"Temporarily disable an ambulance; onboard patients stay with it."},
+  close:{target:"Road segment ID",fields:["duration"],hint:"Completely close a road segment until the end of the duration."},
+  discover:{target:"CCP ID",fields:["n","m","injury"],hint:"Discover more patients at an existing CCP."},
+  shutdown:{target:"Hospital ID",fields:["duration"],hint:"Block new arrivals and divert onboard batches; reopen automatically."},
+  slow:{target:"Road segment ID",fields:["duration","speed"],hint:"Reduce the segment's original speed to the specified percentage; overlapping restrictions use the lowest speed."},
+  reinforce:{target:"Hospital ID",fields:["n"],n:"New ambulances",hint:"Add ambulances at a hospital. New IDs are appended at the incident minute."},
+  deteriorate:{target:"Patient ID",fields:[],hint:"Change an untreated/unadmitted delayed patient to Immediate."},
+  transfer:{target:"Disabled ambulance ID",fields:["rescue","duration"],hint:"An idle rescue ambulance travels to the failed vehicle, transfers its entire onboard batch, then delivers it. Duration is transfer time."},
+  new_ccp:{fields:["x","y","n","m","injury"],hint:"Choose map coordinates or click the map. Create a new CCP with the specified patients."},
+  communication:{fields:["duration"],hint:"Pause new dispatch and central replanning; existing assignments and local safety rerouting continue."},
+  fuel:{target:"Ambulance ID",fields:["duration"],hint:"Stop the ambulance for refueling; onboard patients remain aboard."},
+  capacity:{target:"Hospital ID",fields:["n","duration"],n:"Beds lost",hint:"Temporarily reduce hospital beds."},
+  resources:{target:"Hospital ID",fields:["n","m","duration"],n:"Medical teams lost",m:"Operating rooms lost",hint:"Temporarily reduce treatment teams / ORs; existing treatments continue. Enable hospital resources."}
+};
+function incidentPanel(mode){return $(mode==="research"?"rIncidentFields":"incidentForm");}
+function incidentInput(mode,key){return incidentPanel(mode).querySelector(`[data-inc-field="${key}"] input`);}
+function incidentKind(mode){return $(mode==="research"?"rIncidentKind":"incidentKind");}
+function configureIncident(mode){
+  const spec=incidentSpecs[incidentKind(mode).value];
+  for(const label of incidentPanel(mode).querySelectorAll("[data-inc-field]")){
+    const key=label.dataset.incField,input=label.querySelector("input"),show=key==="time"||(key==="id"?!!spec.target:spec.fields.includes(key));
+    label.hidden=!show;input.disabled=!show;
+    if(key==="id")label.querySelector("span").textContent=spec.target??"Target ID";
+    if(key==="n")label.querySelector("span").textContent=spec.n??"Immediate";
+    if(key==="m")label.querySelector("span").textContent=spec.m??"Delayed";
+    if(key==="duration")label.querySelector("span").textContent=incidentKind(mode).value==="transfer"?"Transfer time (min)":"Duration (min)";
+  }
+  $(mode==="research"?"rIncidentHint":"incidentHint").textContent=spec.hint;
+}
+for(const mode of ["dynamic","research"]){incidentKind(mode).addEventListener("change",()=>configureIncident(mode));configureIncident(mode);}
+function buildIncident(mode,p,scheduled,minTime=0){
+  const kind=incidentKind(mode).value,spec=incidentSpecs[kind],read=k=>incidentInput(mode,k).valueAsNumber;
+  const check=(k,min,max,whole=false)=>{const v=read(k);if(!Number.isFinite(v)||v<min||v>max||(whole&&!Number.isInteger(v)))throw new Error("Invalid "+incidentInput(mode,k).closest("label").querySelector("span").textContent);return v;};
+  const time=check("time",minTime,p.horizon),e={kind,time};
+  const prior=scheduled.filter(e=>e.time<=time);
+  const fleet=p.hospitals.reduce((n,h)=>n+h.ambulances,0)+prior.filter(e=>e.kind==="reinforce").reduce((n,e)=>n+e.ambulances,0);
+  const sites=p.ccps.length+prior.filter(e=>e.kind==="new_ccp").length;
+  const patients=p.ccps.reduce((n,c)=>n+c.immediate+c.delayed,0)+prior.filter(e=>e.kind==="new_ccp"||e.kind==="discover").reduce((n,e)=>n+e.immediate+e.delayed,0);
+  if(spec.target){const max=["close","slow"].includes(kind)?roadSegments(p.map.roads).length:kind==="discover"?sites:kind==="deteriorate"?patients:["shutdown","reinforce","capacity","resources"].includes(kind)?p.hospitals.length:fleet;e.id=check("id",1,max,true);}
+  if(spec.fields.includes("duration"))e.duration=check("duration",.000001,1440);
+  if(kind==="discover"||kind==="new_ccp"){e.immediate=check("n",0,1000,true);e.delayed=check("m",0,1000,true);e.injury=check("injury",0,time);}
+  if(kind==="new_ccp")e.position=[check("x",0,1715),check("y",0,810)];
+  if(kind==="slow")e.speed_factor=check("speed",5,99)/100;
+  if(kind==="reinforce")e.ambulances=check("n",1,100,true);
+  if(kind==="capacity")e.beds_lost=check("n",1,1000,true);
+  if(kind==="resources"){if(!$("rResources").checked)throw new Error("Enable hospital resources first");e.teams_lost=check("n",0,1000,true);e.ors_lost=check("m",0,1000,true);if(!e.teams_lost&&!e.ors_lost)throw new Error("Remove at least one team or OR");}
+  if(kind==="transfer"){e.rescue_id=check("rescue",1,fleet,true);if(e.rescue_id===e.id)throw new Error("Choose a different rescue ambulance");}
+  return e;
+}
+function selectIncidentPoint(mode,p,roads){
+  if(incidentKind(mode).value==="new_ccp"){
+    incidentInput(mode,"x").value=Math.max(0,Math.min(1715,p.x)).toFixed(2);
+    incidentInput(mode,"y").value=Math.max(0,Math.min(810,p.y)).toFixed(2);return "New CCP location selected.";
+  }
+  if(!roads?.length)return "";
+  let best=Infinity,id=0;roads.forEach(([a,b],i)=>{const dx=b[0]-a[0],dy=b[1]-a[1],t=Math.max(0,Math.min(1,((p.x-a[0])*dx+(p.y-a[1])*dy)/(dx*dx+dy*dy)));const d=Math.hypot(p.x-a[0]-t*dx,p.y-a[1]-t*dy);if(d<best){best=d;id=i+1;}});
+  if(incidentKind(mode).value!=="slow")incidentKind(mode).value="close";
+  configureIncident(mode);incidentInput(mode,"id").value=id;return "Road segment "+id+" selected.";
+}
 function renderDynamic(minute){
   if(!dynProject)return;const map=$("dynamicMap");map.replaceChildren();
   const line=(p,color,weight)=>map.append(svg("polyline",{points:p.map(v=>v.join(",")).join(" "),stroke:color,"stroke-width":weight,fill:"none"}));
   for(const r of dynProject.map.roads)line(r,"#82949b",2);
-  for(const [locations,color,prefix] of [[dynProject.ccps,"#d55e00","C"],[dynProject.hospitals,"#0072b2","H"]])locations.forEach((s,i)=>{let [cx,cy]=s.position;map.append(svg("circle",{cx,cy,r:9,fill:color}));const label=svg("text",{x:cx+12,y:cy-10,"font-size":18});label.textContent=prefix+(i+1);map.append(label);});
   const f=replay?.frames[minute];
-  if(f){for(const id of f.closed)line(segments[id-1],"#bf1626",6);
+  const ccps=f?.ccps?.map(position=>({position}))??dynProject.ccps;
+  for(const [locations,color,prefix] of [[ccps,"#d55e00","C"],[dynProject.hospitals,"#0072b2","H"]])locations.forEach((s,i)=>{let [cx,cy]=s.position,closed=prefix==="H"&&f?.closed_hospitals?.includes(i+1);map.append(svg("circle",{cx,cy,r:9,fill:closed?"#dc2626":color}));const label=svg("text",{x:cx+12,y:cy-10,"font-size":18});label.textContent=prefix+(i+1)+(closed?" (closed)":"");map.append(label);});
+  if(f){for(const [id,factor] of f.slowdowns??[])if(segments[id-1])line(segments[id-1],"#f59e0b",5);for(const id of f.closed)line(segments[id-1],"#bf1626",6);
 
-    $("dynamicStatus").textContent=`Minute ${f.minute}/${dynProject.horizon} | Admitted ${f.admitted}/${f.total} | Expected survivors ${f.score.toFixed(3)} | Trips ${f.completed_trips??0} | Replans ${f.replans} | Fallbacks ${f.fallbacks}`+(replay.rl?` | RL: ${replay.rl.training_episodes} training episodes, ${replay.rl.learned_states} learned states${replay.rl.budget_limited?" (training budget reached)":""}`:"");
+    $("dynamicStatus").textContent=`Minute ${f.minute}/${dynProject.horizon} | Admitted ${f.admitted}/${f.total} | Expected survivors ${f.score.toFixed(3)} | Trips ${f.completed_trips??0} | Replans ${f.replans} | Fallbacks ${f.fallbacks} | Transfers ${f.transfers??0} | Deteriorations ${f.deteriorations??0}${f.communication_down?" | Communications down":""}`+(replay.rl?` | RL: ${replay.rl.training_episodes} training episodes, ${replay.rl.learned_states} learned states${replay.rl.budget_limited?" (training budget reached)":""}`:"");
   }
   const vehicles=f?.vehicles??dynProject.hospitals.flatMap(h=>Array.from({length:h.ambulances},()=>({position:h.position,phase:"idle"})));
   vehicles.forEach((v,i)=>{
     const [x,y]=v.position,cap=v.capacity??dynProject.ambulance_capacity??1,load=v.load??0,assigned=v.assigned??0;
     const marker=svg("rect",{x:x-6,y:y-6,width:12,height:12,fill:phaseStyles[v.phase]?.[0]??phaseStyles.idle[0]});
-    const tooltip=svg("title",{});tooltip.textContent=`Ambulance ${i+1} · ${load}/${cap} onboard · ${assigned} assigned`+(v.patient_ids?.length?" · Patient IDs "+v.patient_ids.join(", "):"");marker.append(tooltip);map.append(marker);
+    const tooltip=svg("title",{});tooltip.textContent=`Ambulance ${i+1} · ${load}/${cap} onboard · ${assigned} assigned`+(v.patient_ids?.length?" · Patient IDs "+v.patient_ids.join(", "):"")+(v.rescue_target?" · Rescue target A"+v.rescue_target:"");marker.append(tooltip);map.append(marker);
     const l=svg("text",{x:x,y:y+22,"font-size":15,"text-anchor":"middle"});l.textContent=`A${i+1} ${load}/${cap}`;map.append(l);
   });
   dynamicLegend(map);
   $("timeline").value=minute;$("dynamicMinute").textContent=minute;
 }
-function updateLog(){ $("dynamicLog").textContent="Scheduled incidents:\n"+incidents.map(e=>`${e.time}: ${e.kind} ID ${e.id}`).join("\n")+(replay?"\nCompleted replay log:\n"+replay.log.join("\n"):""); }
+function updateLog(){ $("dynamicLog").textContent="Scheduled incidents:\n"+incidents.map(e=>`${e.time}: ${e.kind}${e.id?" ID "+e.id:""}`).join("\n")+(replay?"\nCompleted replay log:\n"+replay.log.join("\n"):""); }
 async function dynTask(work){if(dynBusy)return;dynBusy=true;const generation=++dynGeneration;stopPlayback();for(const id of ["playDynamic","stepDynamic","resetDynamic","dynamicCdfButton","dynamicPolicy","dynamicCapacity","timeline"])$(id).disabled=true;try{await work(generation);}catch(e){if(generation===dynGeneration)$("dynamicStatus").textContent=e.message;}finally{dynBusy=false;for(const id of ["playDynamic","stepDynamic","resetDynamic","dynamicCdfButton","dynamicPolicy","dynamicCapacity","timeline"])$(id).disabled=false;}}
 async function prepareReplay(){if(replay)return true;let success=false;await dynTask(async generation=>{$("dynamicStatus").textContent="Running dynamic simulation…";let policy=$("dynamicPolicy").value;if(policy==="Reinforcement Learning")$("dynamicStatus").textContent="Training reinforcement learning on the initial scenario, then running playback…";const result=await api("/api/dynamic",{...dynProject,events:incidents,policy});if(generation!==dynGeneration)return;replay=result[policy];segments=replay.segments;renderDynamic(Number($("timeline").value));updateLog();success=true;});return success;}
 $("dynamic").addEventListener("click",()=>{dynProject=JSON.parse(JSON.stringify(project));$("dynamicCapacity").value=dynProject.ambulance_capacity??1;incidents=[];replay=null;segments=roadSegments(project.map.roads);$("timeline").max=project.horizon;$("dynamicPolicy").value="Greedy Survival";$("dynamicCdf").replaceChildren();$("dynamicDialog").showModal();renderDynamic(0);updateLog();$("dynamicStatus").textContent="Configure incidents, then Play or compare policies.";});
@@ -549,8 +611,10 @@ $("playDynamic").addEventListener("click",async()=>{if(tick!==null){stopPlayback
 $("stepDynamic").addEventListener("click",async()=>{stopPlayback();if(await prepareReplay())renderDynamic(Math.min(dynProject.horizon,Number($("timeline").value)+1));});
 $("resetDynamic").addEventListener("click",()=>{stopPlayback();renderDynamic(0);});
 $("timeline").addEventListener("input",async()=>{stopPlayback();let t=Number($("timeline").value);if(await prepareReplay())renderDynamic(t);});
-$("incidentForm").addEventListener("submit",event=>{event.preventDefault();if(dynBusy)return;stopPlayback();const kind=$("incidentKind").value;const e={kind,time:$("incidentTime").valueAsNumber,id:$("incidentId").valueAsNumber,duration:$("incidentDuration").valueAsNumber,immediate:$("incidentImmediate").valueAsNumber,delayed:$("incidentDelayed").valueAsNumber,injury:$("incidentInjury").valueAsNumber};const max=kind==="close"?segments.length:kind==="discover"?dynProject.ccps.length:dynProject.hospitals.reduce((s,h)=>s+h.ambulances,0);if(e.time<Number($("timeline").value)||e.time>dynProject.horizon||!Number.isInteger(e.id)||e.id<1||e.id>max||(kind==="discover"&&(!Number.isInteger(e.immediate)||!Number.isInteger(e.delayed)||e.immediate<0||e.delayed<0||e.injury<0||e.injury>e.time))||(kind!=="discover"&&e.duration<=0)){ $("dynamicStatus").textContent="Invalid incident: check time, ID and values.";return;}incidents.push(e);replay=null;$("dynamicCdf").replaceChildren();updateLog();$("dynamicStatus").textContent="Incident saved. Play to replay with the updated schedule.";});
-$("dynamicMap").addEventListener("click",event=>{if(!segments.length||event.target.closest("[data-legend]"))return;const p=new DOMPoint(event.clientX,event.clientY).matrixTransform($("dynamicMap").getScreenCTM().inverse());let best=Infinity,id=0;segments.forEach(([a,b],i)=>{let dx=b[0]-a[0],dy=b[1]-a[1];let t=Math.max(0,Math.min(1,((p.x-a[0])*dx+(p.y-a[1])*dy)/(dx*dx+dy*dy)));let distance=Math.hypot(p.x-a[0]-t*dx,p.y-a[1]-t*dy);if(distance<best){best=distance;id=i+1;}});$("incidentKind").value="close";$("incidentId").value=id;});
+$("incidentForm").addEventListener("submit",event=>{event.preventDefault();if(dynBusy)return;stopPlayback();try{
+  const e=buildIncident("dynamic",dynProject,incidents,Number($("timeline").value));incidents.push(e);replay=null;$("dynamicCdf").replaceChildren();updateLog();$("dynamicStatus").textContent="Incident saved. Play to replay with the updated schedule.";
+}catch(e){$("dynamicStatus").textContent=e.message;}});
+$("dynamicMap").addEventListener("click",event=>{if(event.target.closest("[data-legend]"))return;const p=new DOMPoint(event.clientX,event.clientY).matrixTransform($("dynamicMap").getScreenCTM().inverse());$("dynamicStatus").textContent=selectIncidentPoint("dynamic",p,segments);});
 $("dynamicCdfButton").addEventListener("click",()=>dynTask(async generation=>{$("dynamicStatus").textContent="Comparing all four policies (including RL training)…";const r=await api("/api/dynamic",{...dynProject,events:incidents,policy:"All"});if(generation!==dynGeneration)return;const rows=Object.entries(r);cdfPlot($("dynamicCdf"),rows.map(([name,row])=>[name,row.probabilities]),`Dynamic survival CDF — capacity ${dynProject.ambulance_capacity??1}, not admitted by horizon = 0%`);$("dynamicStatus").textContent=rows.map(([name,row])=>`${name}: ${row.final.admitted}/${row.final.total} admitted, ${row.final.score.toFixed(3)} expected survivors${row.final.fallbacks?" (fallbacks "+row.final.fallbacks+")":""}${row.rl?` (trained ${row.rl.training_episodes} episodes${row.rl.budget_limited?", budget reached":""})`:""}`).join(" | ");}));
 
 // Native C++ provides the reference model data. The browser only renders it.
@@ -669,15 +733,9 @@ $("rAddOverride").addEventListener("click",()=>{try{
   $("rPatients").value=JSON.stringify(list,null,2);$("rStatus").textContent="Patient override added. Save settings to persist.";
 }catch(e){$("rStatus").textContent=e.message;}});
 $("rAddIncident").addEventListener("click",()=>{try{
-  const kind=$("rIncidentKind").value,id=$("rIncidentId").valueAsNumber,time=$("rIncidentTime").valueAsNumber;
-  const max=kind==="close"?roadSegments(project.map.roads).length:kind==="discover"?project.ccps.length:kind==="capacity"?project.hospitals.length:project.hospitals.reduce((n,h)=>n+h.ambulances,0);
-  if(!Number.isInteger(id)||id<1||id>max||!Number.isFinite(time)||time<0||time>project.horizon)throw new Error("Target ID must be 1–"+max+" and time within horizon.");
-  const incident={kind,id,time};
-  if(kind==="discover"){incident.immediate=$("rIncidentN").valueAsNumber;incident.delayed=$("rIncidentM").valueAsNumber;incident.injury=$("rIncidentInjury").valueAsNumber;if(!Number.isInteger(incident.immediate)||!Number.isInteger(incident.delayed)||incident.immediate<0||incident.delayed<0||incident.immediate>1000||incident.delayed>1000||!Number.isFinite(incident.injury)||incident.injury<0||incident.injury>time)throw new Error("Invalid discovery parameters");}
-  else {incident.duration=$("rIncidentDuration").valueAsNumber;if(!Number.isFinite(incident.duration)||incident.duration<=0||incident.duration>1440)throw new Error("Invalid duration");if(kind==="capacity"){incident.beds_lost=$("rIncidentN").valueAsNumber;if(!Number.isInteger(incident.beds_lost)||incident.beds_lost<1||incident.beds_lost>1000)throw new Error("Invalid beds lost");}}
-  const list=jsonField("rEvents","array");list.push(incident);$("rEvents").value=JSON.stringify(list,null,2);$("rStatus").textContent="Incident added. Save settings to persist.";
+  const list=jsonField("rEvents","array"),incident=buildIncident("research",project,list);list.push(incident);$("rEvents").value=JSON.stringify(list,null,2);$("rStatus").textContent="Incident added. Save settings to persist.";
 }catch(e){$("rStatus").textContent=e.message;}});
-$("researchMap").addEventListener("click",event=>{if(!researchResult?.segments.length)return;const p=new DOMPoint(event.clientX,event.clientY).matrixTransform($("researchMap").getScreenCTM().inverse());let best=Infinity,id=0;researchResult.segments.forEach(([a,b],i)=>{const dx=b[0]-a[0],dy=b[1]-a[1],t=Math.max(0,Math.min(1,((p.x-a[0])*dx+(p.y-a[1])*dy)/(dx*dx+dy*dy)));const d=Math.hypot(p.x-a[0]-t*dx,p.y-a[1]-t*dy);if(d<best){best=d;id=i+1;}});$("rIncidentKind").value="close";$("rIncidentId").value=id;$("rEvents").closest("details").open=true;$("rStatus").textContent="Road segment "+id+" selected for a closure incident."});
+$("researchMap").addEventListener("click",event=>{if(!researchResult?.segments.length)return;const p=new DOMPoint(event.clientX,event.clientY).matrixTransform($("researchMap").getScreenCTM().inverse());$("rEvents").closest("details").open=true;$("rStatus").textContent=selectIncidentPoint("research",p,researchResult.segments);});
 function saveResearch(){
   if(!$("researchForm").reportValidity())throw new Error("Check numeric settings");
   const cfg={...project.research};for(const [id,key] of Object.entries(researchFields)){const v=Number($(id).value);if(!Number.isFinite(v))throw new Error("Invalid "+key);cfg[key]=v;}
@@ -701,7 +759,8 @@ $("researchForm").addEventListener("submit",async e=>{e.preventDefault();if(rese
 });
 function renderResearch(){
   const m=researchResult.metrics;$("rResult").hidden=false;
-  metricsCards("rMetrics",[["Expected survivors",fmt(m.score)],["Immediate / delayed score",fmt(m.immediate_score)+" / "+fmt(m.delayed_score)],["Arrived / total",m.arrived+" / "+m.total],["Treated",m.treated],["Mean / max evacuation (min)",fmt(m.mean_evacuation)+" / "+fmt(m.max_evacuation)],["Mean pickup wait (min)",fmt(m.mean_pickup_wait)],["Mean treatment wait (min)",fmt(m.mean_treatment_wait)],["Ambulance utilization",fmt(m.vehicle_utilization*100,1)+"%"],["Hospital bed utilization",m.hospital_utilization==null?"—":fmt(m.hospital_utilization*100,1)+"%"],["Trips",m.trips],["Distance / empty (km)",fmt(m.distance_km)+" / "+fmt(m.empty_km)],["MILP solves / fallbacks",m.solves+" / "+m.fallbacks],["Engine runtime (s)",fmt(m.seconds,3)]]);
+  metricsCards("rMetrics",[["Expected survivors",fmt(m.score)],["Immediate / delayed score",fmt(m.immediate_score)+" / "+fmt(m.delayed_score)],["Arrived / total",m.arrived+" / "+m.total],["Treated",m.treated],["Mean / max evacuation (min)",fmt(m.mean_evacuation)+" / "+fmt(m.max_evacuation)],["Mean pickup wait (min)",fmt(m.mean_pickup_wait)],["Mean treatment wait (min)",fmt(m.mean_treatment_wait)],["Ambulance utilization",fmt(m.vehicle_utilization*100,1)+"%"],["Hospital bed utilization",m.hospital_utilization==null?"—":fmt(m.hospital_utilization*100,1)+"%"],["Trips",m.trips],["Rescue transfers",m.transfers??0],["Patient deteriorations",m.deteriorations??0],["Fleet / CCPs",m.ambulances+" / "+m.ccps],["Distance / empty (km)",fmt(m.distance_km)+" / "+fmt(m.empty_km)],["MILP solves / fallbacks",m.solves+" / "+m.fallbacks],["Engine runtime (s)",fmt(m.seconds,3)]]);
+  $("rIncidentLog").textContent=researchResult.log.map(e=>`${fmt(e.minute,2)} min: ${e.event}`).join("\n");
   cdfPlot($("rCdf"),[[researchResult.policy,researchResult.probabilities]],"Research patient survival CDF");
   $("rPlaybackPanel").hidden=!researchResult.frames.length;
   $("rTimeline").max=Math.max(0,researchResult.frames.length-1);$("rTimeline").value=0;if(researchResult.frames.length)renderResearchFrame(0);
@@ -720,11 +779,12 @@ function renderResearchPatients(){
 function renderResearchFrame(t){
   const f=researchResult?.frames[t];if(!f)return;const map=$("researchMap");map.replaceChildren();
   for(const r of researchProject.map.roads)map.append(roadLine(r,"#82949b",1.4));
+  for(const [id,factor] of f.slowdowns??[]){const seg=researchResult.segments[id-1];if(seg)map.append(roadLine(seg,"#f59e0b",4));}
   for(const id of f.closed){const seg=researchResult.segments[id-1];if(seg)map.append(roadLine(seg,"#bf1626",5));}
-  for(const [locations,color,prefix] of [[researchProject.ccps,"#d55e00","C"],[researchProject.hospitals,"#0072b2","H"]])locations.forEach((s,i)=>{const [x,y]=s.position;map.append(svg("circle",{cx:x,cy:y,r:9,fill:color}));const l=svg("text",{x:x+12,y:y-10,"font-size":18});const h=prefix==="H"?f.hospitals[i]:null;l.textContent=prefix+(i+1)+(h?" ("+h.occupied+"/"+h.beds+", Q:"+h.queued+")":"");map.append(l);});
+  for(const [locations,color,prefix] of [[f.ccps?.map(position=>({position}))??researchProject.ccps,"#d55e00","C"],[researchProject.hospitals,"#0072b2","H"]])locations.forEach((s,i)=>{const [x,y]=s.position,h=prefix==="H"?f.hospitals[i]:null;map.append(svg("circle",{cx:x,cy:y,r:9,fill:h?.shutdown?"#dc2626":color}));const l=svg("text",{x:x+12,y:y-10,"font-size":18});l.textContent=prefix+(i+1)+(h?h.shutdown?" (closed)":" ("+h.occupied+"/"+h.beds+", Q:"+h.queued+", Teams:"+h.teams+", OR:"+h.ors+")":"");map.append(l);});
   const colors={...phaseStyles,loading:["#8b5cf6","Loading"],unloading:["#0891b2","Unloading"]};
   f.vehicles.forEach((v,i)=>{const [x,y]=v.position;map.append(svg("rect",{x:x-7,y:y-7,width:14,height:14,fill:colors[v.phase]?.[0]??"#64748b",stroke:trackedAmbulance===i+1?"#111827":"none","stroke-width":3}));const l=svg("text",{x:x+9,y:y+20,"font-size":15});l.textContent="A"+(i+1)+(v.patients.length?" ("+v.patients.length+")":"");map.append(l);});
-  $("rMinute").textContent=t;$("rTimeline").value=t;$("rFrameInfo").textContent=`Minute ${t} | Arrived ${f.admitted}/${f.total} | Treated ${f.treated} | Expected survivors ${fmt(f.score)}`;
+  $("rMinute").textContent=t;$("rTimeline").value=t;$("rFrameInfo").textContent=`Minute ${t} | Arrived ${f.admitted}/${f.total} | Treated ${f.treated} | Expected survivors ${fmt(f.score)} | Transfers ${f.transfers??0} | Deteriorations ${f.deteriorations??0}${f.communication_down?" | Communications down":""}`;
 }
 $("rFilter").addEventListener("input",()=>{researchPage=0;renderResearchPatients();});$("rPrevious").addEventListener("click",()=>{researchPage--;renderResearchPatients();});$("rNext").addEventListener("click",()=>{researchPage++;renderResearchPatients();});
 $("rTimeline").addEventListener("input",()=>{stopResearch();renderResearchFrame(Number($("rTimeline").value));});$("rPlay").addEventListener("click",()=>{if(researchTick!==null){stopResearch();return;}if(Number($("rTimeline").value)>=researchResult.frames.length-1)renderResearchFrame(0);$("rPlay").textContent="Pause";researchTick=setInterval(()=>{const t=Number($("rTimeline").value)+1;if(t>=researchResult.frames.length){stopResearch();return;}renderResearchFrame(t);},100);});

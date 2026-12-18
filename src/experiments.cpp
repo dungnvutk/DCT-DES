@@ -53,7 +53,7 @@ Json legacyMetrics(Json task,const std::string& policy,bool staticMode=false){
         // Original dynamic comparison: omit playback frames for experiments.
         const auto r=runDynamic(task);
         const auto& row=required(r,policy);const auto& f=required(row,"final");
-        double score=required(f,"score").get<double>();Object metrics{{"score",num(score)},{"arrived",required(f,"admitted")},{"treated",required(f,"admitted")},{"total",required(f,"total")},{"fallbacks",required(f,"fallbacks")},{"solves",required(f,"replans")},{"trips",required(f,"completed_trips")}};
+        double score=required(f,"score").get<double>();Object metrics{{"score",num(score)},{"arrived",required(f,"admitted")},{"treated",required(f,"admitted")},{"total",required(f,"total")},{"fallbacks",required(f,"fallbacks")},{"solves",required(f,"replans")},{"trips",required(f,"completed_trips")},{"transfers",required(f,"transfers")},{"deteriorations",required(f,"deteriorations")}};
         if(row.contains("rl")){const auto& rl=required(row,"rl");for(auto key:{"training_episodes","training_decisions","learned_states","unseen_state_dispatches"})metrics[key]=required(rl,key);}
         return Json(std::move(metrics));
     }
@@ -102,7 +102,8 @@ Json runExperimentsControlled(const Json& request,const std::function<void(int,i
     if(seriesStep&&count*(whole(project,"horizon",240,1,1440)/seriesStep+2)>250000)throw std::runtime_error("Trajectory sample limit: increase sampling interval or reduce runs");
     if(progress)progress(0,int(count));
     auto events=project.contains("events")?array(required(project,"events")):project.contains("research_events")?array(required(project,"research_events")):Array{};
-    if(fleets.front()>=0&&std::any_of(events.begin(),events.end(),[](const Json& e){return str(e,"kind","")=="failure";}))throw std::runtime_error("Fleet sweeps with explicit ambulance-ID failure events are ambiguous; use stochastic failures or remove those events");
+    if(fleets.front()>=0&&std::any_of(events.begin(),events.end(),[](const Json& e){return incidents::ambulanceTarget(str(e,"kind",""));}))throw std::runtime_error("Fleet sweeps with explicit ambulance-ID failure, fuel or rescue events are ambiguous; remove those events or keep the initial fleet fixed");
+    if(mode=="legacy_dynamic"&&std::any_of(events.begin(),events.end(),[](const Json& e){return incidents::researchOnly(str(e,"kind",""));}))throw std::runtime_error("Hospital bed reductions and medical resource shortages require Research mode");
     std::vector<Job> jobs;for(int fleet:fleets)for(int cap:caps)for(int curve:curves)for(int rep=0;rep<reps;++rep)for(auto& p:policies)jobs.push_back({fleet,cap,curve,seed+rep,rep,p});
     std::vector<Json> rows(jobs.size());std::atomic<size_t> next=0;std::atomic<int> completed=0;
     std::vector<std::jthread> pool;
