@@ -87,6 +87,8 @@ int minutes(double distance);
 double survival(int curve, int triage, double arrival);
 double weibullSurvival(int etaCase,int triage,double elapsed);
 double rpmSurvival(int rpm,double elapsed);
+double stochasticFrailty(int seed,int index,double cv=0.35);
+double stochasticSurvival(int curve,int triage,double elapsed,double frailty);
 Json patientModels(const Json& request);
 Result dispatch(const Inputs& inputs, int method);
 Result optimize(const Inputs& inputs, bool immediateFirst);

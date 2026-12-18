@@ -24,6 +24,7 @@
         <option value="dct">DCT Survival Model</option>
         <option value="weibull">Weibull Survival Model (Sun et al.)</option>
         <option value="sacco">Sacco RPM Survival Model</option>
+        <option value="stochastic">Stochastic Survival Model</option>
       </select>
     </nav>
   </header>
@@ -43,8 +44,8 @@
         </label>
         <ul id="locations"></ul>
         <label>Simulation horizon (min)<input id="horizon" type="number" min="1" max="1440" value="240"></label>
-        <label>Ambulance Capacity<input id="ambulanceCapacity" type="number" min="1" step="1" value="1" required>
-          <small>Used by Research mode · original DCT methods remain single-patient</small>
+        <label>Ambulance Capacity<input id="ambulanceCapacity" type="number" min="1" max="1000" step="1" value="1" required>
+          <small>Used in Dynamic and Research · static methods remain single-patient</small>
         </label>
         <label>Dispatch method
           <select id="method"><option>DCT</option><option>Immediate-first</option><option>Reinforcement Learning</option><option>Earliest Arrival</option><option>Greedy Survival</option></select>
@@ -62,7 +63,7 @@
   </main>
   <dialog id="researchDialog" class="research-dialog">
     <div class="map-heading"><h2>Research simulation</h2><button id="closeResearch">Close</button></div>
-    <p class="note">Extended event simulation. Original static and dynamic methods are unchanged. Research Batch MILP is a current-dispatch batch matching optimizer, not the original full-horizon DCT.</p>
+    <p class="note">Extended event simulation with hospital queues and stochastic settings. Research Batch MILP is a current-dispatch batch matching optimizer, distinct from Advanced DCT in Dynamic.</p>
     <form id="researchForm">
     <div class="research-grid">
       <label>Policy<select id="researchPolicy"><option>Greedy Survival</option><option>Immediate-first</option><option>Earliest Arrival</option><option>Batch MILP</option></select></label>
@@ -74,7 +75,8 @@
       <label>Loading time (min/batch)<input id="rLoad" type="number" min="0" max="120" step="any" value="2" required></label>
       <label>Unloading time (min/batch)<input id="rUnload" type="number" min="0" max="120" step="any" value="2" required></label>
       <label>Wait for batch fill (min)<input id="rBatchWait" type="number" min="0" max="120" step="any" value="0" required></label>
-      <label>Default patient model<select id="rModel"><option value="dct">DCT</option><option value="weibull">Weibull</option><option value="sacco">Sacco RPM</option></select></label>
+      <label>Default patient model<select id="rModel"><option value="dct">DCT</option><option value="weibull">Weibull</option><option value="sacco">Sacco RPM</option><option value="stochastic">Stochastic (DCT frailty)</option></select></label>
+      <label>Stochastic frailty CV (0–1)<input id="rStochasticCv" type="number" min="0" max="1" step="any" value=".35" required></label>
       <label>Lifetime multiplier CV<input id="rPatientCv" type="number" min="0" max="1" step=".01" value="0" required></label>
       <label>Default RPM (0–12)<input id="rRpm" type="number" min="0" max="12" step="1" value="8" required></label>
       <label>Weibull case<select id="rEta"><option value="0">η = 0.90</option><option value="1">η = 0.95</option></select></label>
@@ -98,7 +100,7 @@
       <p id="rRoadTypes" class="note"></p>
       <div class="research-grid">
         <label>Initial patient ID<input id="rOverrideId" type="number" min="1" step="1" value="1"></label>
-        <label>Patient model<select id="rOverrideModel"><option value="dct">DCT</option><option value="weibull">Weibull</option><option value="sacco">Sacco RPM</option></select></label>
+        <label>Patient model<select id="rOverrideModel"><option value="dct">DCT</option><option value="weibull">Weibull</option><option value="sacco">Sacco RPM</option><option value="stochastic">Stochastic (DCT frailty)</option></select></label>
         <label>Severity<select id="rOverrideCurve"><option value="1">High</option><option value="2" selected>Moderate</option><option value="3">Low</option></select></label>
         <label>RPM<input id="rOverrideRpm" type="number" min="0" max="12" step="1" value="8"></label>
         <label>Weibull case<select id="rOverrideEta"><option value="0">η = 0.90</option><option value="1">η = 0.95</option></select></label>
@@ -144,7 +146,7 @@
       <label>Severity values (1 high, 2 moderate, 3 low)<input id="eCurves" value="2"></label>
     </div>
     <div id="ePolicies" class="toolbar"></div>
-    <p id="eCount" class="note"></p><p class="note">Research mode uses saved Research settings and common replication seeds. Set stochastic parameters there before executing Monte Carlo. Original engines are deterministic; use 1 repetition and capacity 1.</p>
+    <p id="eCount" class="note"></p><p class="note">Research mode uses saved Research settings and common replication seeds. Set stochastic parameters there before executing Monte Carlo. Original engines are deterministic; use 1 repetition. Original static requires capacity 1; Dynamic supports capacity sweeps.</p>
     <div class="toolbar"><button id="eRun" type="submit" class="primary">Run experiment</button><button id="eCancel" type="button" disabled>Cancel after current runs</button><progress id="eProgress" max="1" value="0"></progress></div></form>
     <p id="eStatus" role="status"></p>
     <section id="eResult" hidden><div class="toolbar"><button id="eCsv">Export runs CSV</button><button id="eSummaryCsv">Export summary CSV</button><button id="eJson">Export full JSON</button></div>
@@ -178,6 +180,12 @@
       <button id="patientLeft">Pan left</button><button id="patientRight">Pan right</button>
       <button id="patientReset">Reset view</button><button id="patientExport">Export SVG</button>
     </div>
+    <form id="patientStochasticOptions" class="toolbar" hidden>
+      <label>Seed<input id="patientSeed" type="number" min="0" max="2147483647" step="1" value="42" required></label>
+      <label>Samples<input id="patientSamples" type="number" min="100" max="5000" step="1" value="1000" required></label>
+      <label>Frailty CV (0–1)<input id="patientCv" type="number" min="0" max="1" step="any" value=".35" required></label>
+      <button id="patientRegenerate" type="submit">Regenerate</button>
+    </form>
     <div id="patientChart"></div>
   </dialog>
   <dialog id="dynamicDialog" class="dynamic-dialog">
@@ -185,7 +193,8 @@
     <svg id="dynamicMap" viewBox="0 0 1715 810" aria-label="Dynamic map"></svg>
     <div class="toolbar">
       <button id="playDynamic">Play</button><button id="stepDynamic">Step</button><button id="resetDynamic">Reset</button>
-      <label>Policy <select id="dynamicPolicy"><option>Greedy Survival</option><option>Advanced DCT</option><option>Immediate-first</option></select></label>
+      <label>Ambulance Capacity <input id="dynamicCapacity" type="number" min="1" max="1000" step="1" value="1"></label>
+      <label>Policy <select id="dynamicPolicy"><option>Greedy Survival</option><option>Advanced DCT</option><option>Immediate-first</option><option>Reinforcement Learning</option></select></label>
       <button id="dynamicCdfButton">Survival CDF</button>
     </div>
     <label>Minute <span id="dynamicMinute">0</span><input id="timeline" type="range" min="0" max="240" value="0"></label>

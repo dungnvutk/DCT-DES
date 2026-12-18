@@ -61,6 +61,33 @@ void disturbances(){
     cfg(p)["speed_cv"]=n(.2);cfg(p)["service_cv"]=n(.2);cfg(p)["patient_cv"]=n(.1);cfg(p)["failures_per_ambulance_hour"]=n(.2);cfg(p)["discoveries_per_hour"]=n(.5);cfg(p)["seed"]=n(12);
     auto a=runResearch(p),b=runResearch(p);check(required(a,"probabilities")==required(b,"probabilities")&&required(a,"frames")==required(b,"frames"),"Seeded run not reproducible");
 }
+void stochasticPatientTest(){
+    auto p=base();auto& o=p.get<Object>();auto& c=cfg(p);
+    c["patient_model"]=Json("stochastic");c["stochastic_cv"]=n(.35);c["seed"]=n(42);
+    auto r=runResearch(p),repeat=runResearch(p);
+    check(required(r,"patients")==required(repeat,"patients")&&required(r,"probabilities")==required(repeat,"probabilities"),"Stochastic patient model not reproducible");
+    double score=0;bool varied=false;
+    const auto& rows=array(required(r,"patients"));
+    for(size_t i=0;i<rows.size();++i){
+        const auto& patient=rows[i];double factor=val(patient,"frailty");
+        check(string(required(patient,"model"))=="stochastic"&&std::abs(factor-stochasticFrailty(42,int(i),.35))<1e-12,"Patient frailty not fixed by ID and seed");
+        double elapsed=(val(patient,"treatment")-val(patient,"injury"))/val(patient,"lifetime_multiplier");
+        int t=string(required(patient,"triage"))=="Delayed";
+        double expected=stochasticSurvival(int(val(patient,"curve")),t,elapsed,factor);
+        check(std::abs(val(patient,"survival")-expected)<1e-10,"Stochastic probability not used in Research scoring");
+        score+=val(patient,"survival");varied|=std::abs(factor-1)>1e-4;
+    }
+    check(varied&&std::abs(val(metrics(r),"score")-score)<1e-10,"Stochastic score does not sum");
+    o["policy"]=Json("Immediate-first");auto other=runResearch(p);
+    for(size_t i=0;i<rows.size();++i)check(val(rows[i],"frailty")==val(array(required(other,"patients"))[i],"frailty"),"Frailty changed across dispatch policies");
+    c["seed"]=n(43);auto different=runResearch(p);
+    check(val(array(required(different,"patients"))[0],"frailty")!=val(rows[0],"frailty"),"Changing seed did not change patient frailty");
+    c["stochastic_cv"]=n(0);auto zero=runResearch(p);c["patient_model"]=Json("dct");auto baseline=runResearch(p);
+    check(required(zero,"probabilities")==required(baseline,"probabilities"),"Zero frailty CV changed DCT scoring");
+    c["patient_overrides"]=parse(R"([{"id":1,"model":"stochastic","curve":2}])");c["stochastic_cv"]=n(.35);
+    auto mixed=runResearch(p);check(string(required(array(required(mixed,"patients"))[0],"model"))=="stochastic","Stochastic patient override ignored");
+    check(string(required(array(required(mixed,"patients"))[1],"model"))=="dct","Non-overridden patient model changed");
+}
 void researchTools(){
     auto p=base();cfg(p)["speed_cv"]=n(.2);auto spec=experiment(p);
     auto r=runExperiments(spec);check(val(r,"count")==12&&val(r,"failed")==0&&array(required(r,"summary")).size()==4,"Experiment sweep mismatch");
@@ -81,4 +108,4 @@ void researchTools(){
     check(val(array(required(gps,"rows"))[0],"mean_cross_track_km")==0,"On-route GPS points have nonzero cross-track error");
 }
 }
-int main(){try{routeTest();batchTest();incidentTest();disturbances();researchTools();std::cout<<"Research batches, queues, incident tracking, stochastic runs, experiments, placement and GPS validation passed.\n";}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{routeTest();batchTest();incidentTest();disturbances();stochasticPatientTest();researchTools();std::cout<<"Research batches, queues, incident tracking, stochastic runs, experiments, placement and GPS validation passed.\n";}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

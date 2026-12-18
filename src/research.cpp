@@ -62,7 +62,7 @@ enum class Kind{Close,Open,Failure,Repair,Discover,Capacity,Restore,Pickup,Board
 struct Event {double time;Kind kind;int id,token=0;double duration=0,injury=0;int n=0,m=0;};
 struct Entry{Event e;size_t order;bool operator>(const Entry& b)const{return std::tie(e.time,e.kind,order)>std::tie(b.e.time,b.e.kind,b.order);}};
 struct Patient{
-    int site,triage,curve,rpm,eta;std::string model;double injury,life,service,recovery;
+    int site,triage,curve,rpm,eta;std::string model;double injury,life,service,recovery,frailty=1;
     PState state=PState::Waiting;int ambulance=-1,hospital=-1;
     double assigned=-1,pickup=-1,arrival=-1,treated=-1,recovered=-1,discharged=-1,prob=0;
     Array history;
@@ -85,7 +85,7 @@ std::mutex milpMutex; // HiGHS sessions from experiments are serialized; heurist
 struct Engine {
     const Json& cfg;RoadMap map;int horizon,curve,capacity,seed,seriesStep;
     bool resources,frames,details;std::string policy,defaultModel;
-    double speedCv,serviceCv,patientCv,loading,unloading,batchWait,triage,service,recovery,failureRate,repair,discoveryRate,now=0;
+    double speedCv,serviceCv,patientCv,stochasticCv,loading,unloading,batchWait,triage,service,recovery,failureRate,repair,discoveryRate,now=0;
     int defaultRpm,defaultEta,discoverImmediate,discoverDelayed;
     std::mt19937_64 patientRng,incidentRng,travelRng;
     std::vector<Point> sites;
@@ -105,7 +105,7 @@ struct Engine {
         policy=str(task,"policy",str(task,"research_policy","Greedy Survival").c_str());if(!validPolicy(policy))throw std::runtime_error("Unknown research policy");
         resources=flag(cfg,"hospital_resources",true);
         defaultModel=str(cfg,"patient_model","dct");defaultRpm=whole(cfg,"rpm",8,0,12);defaultEta=whole(cfg,"weibull_eta_case",0,0,1);
-        speedCv=real(cfg,"speed_cv",0,0,1);serviceCv=real(cfg,"service_cv",0,0,2);patientCv=real(cfg,"patient_cv",0,0,1);
+        speedCv=real(cfg,"speed_cv",0,0,1);serviceCv=real(cfg,"service_cv",0,0,2);patientCv=real(cfg,"patient_cv",0,0,1);stochasticCv=real(cfg,"stochastic_cv",.35,0,1);
         loading=real(cfg,"loading_minutes",2,0,120);unloading=real(cfg,"unloading_minutes",2,0,120);batchWait=real(cfg,"batch_wait_minutes",0,0,120);
         triage=real(cfg,"triage_minutes",2,0,120);service=real(cfg,"treatment_minutes",30,0.01,1440);recovery=real(cfg,"recovery_minutes",60,0,1440);
         failureRate=real(cfg,"failures_per_ambulance_hour",0,0,2);repair=real(cfg,"repair_minutes",20,.01,1440);
@@ -152,7 +152,7 @@ struct Engine {
         return std::clamp(std::lognormal_distribution<double>(std::log(mean)-sigma*sigma/2,sigma)(rng),mean*.25,mean*4);
     }
     void checkModel(const std::string& model,int rpm,int eta,double injury,double life){
-        if(model!="dct"&&model!="weibull"&&model!="sacco")throw std::runtime_error("Unknown patient model");
+        if(model!="dct"&&model!="weibull"&&model!="sacco"&&model!="stochastic")throw std::runtime_error("Unknown patient model");
         if(model=="sacco"&&(horizon-injury)/life>360)throw std::runtime_error("Sacco data cover only 0–360 adjusted minutes; shorten horizon or use another model");
         if(rpm<0||rpm>12||eta<0||eta>1)throw std::runtime_error("Invalid model parameter");
     }
@@ -160,6 +160,7 @@ struct Engine {
         double elapsed=std::max(0.,at-p.injury)/p.life;
         if(p.model=="weibull")return weibullSurvival(p.eta,p.triage,elapsed);
         if(p.model=="sacco")return rpmSurvival(p.rpm,elapsed);
+        if(p.model=="stochastic")return stochasticSurvival(p.curve,p.triage,elapsed,p.frailty);
         return survival(p.curve,p.triage,elapsed);
     }
     void history(Patient& p,const char* state){if(details)p.history.emplace_back(Object{{"minute",num(now)},{"state",Json(state)},{"ambulance",num(p.ambulance+1)},{"hospital",num(p.hospital+1)}});}
@@ -174,6 +175,7 @@ struct Engine {
                 p.service=real(o,"treatment_minutes",p.service,.01,1440);p.recovery=real(o,"recovery_minutes",p.recovery,0,1440);
                 p.life=real(o,"lifetime_multiplier",p.life,.25,4);p.injury=-real(o,"minutes_before_start",-p.injury,0,1440);
             }
+            if(p.model=="stochastic")p.frailty=stochasticFrailty(seed,int(patients.size()),stochasticCv);
             checkModel(p.model,p.rpm,p.eta,p.injury,p.life);history(p,"Waiting");patients.push_back(std::move(p));
         }
     }
@@ -381,7 +383,7 @@ struct Engine {
         for(size_t i=0;i<patients.size();++i){auto& p=patients[i];score+=p.prob;(p.triage?delayedScore:immediateScore)+=p.prob;(p.triage?delayed:immediate)++;
             if(p.pickup>=0){++picked;wait+=p.pickup-p.injury;}if(p.arrival>=0){++arrived;evac+=p.arrival-p.injury;maxEvac=std::max(maxEvac,p.arrival-p.injury);}
             if(p.treated>=0){++treated;treatWait+=p.treated-p.arrival;}probs.push_back(num(p.prob));
-            if(details)patientRows.emplace_back(Object{{"id",num(i+1)},{"ccp",num(p.site+1)},{"triage",Json(p.triage?"Delayed":"Immediate")},{"model",Json(p.model)},{"curve",num(p.curve)},{"rpm",num(p.rpm)},{"eta_case",num(p.eta)},{"lifetime_multiplier",num(p.life)},
+            if(details)patientRows.emplace_back(Object{{"id",num(i+1)},{"ccp",num(p.site+1)},{"triage",Json(p.triage?"Delayed":"Immediate")},{"model",Json(p.model)},{"curve",num(p.curve)},{"rpm",num(p.rpm)},{"eta_case",num(p.eta)},{"lifetime_multiplier",num(p.life)},{"frailty",num(p.frailty)},
                 {"injury",num(p.injury)},{"status",Json(patientStates[int(p.state)])},{"ambulance",num(p.ambulance+1)},{"hospital",num(p.hospital+1)},{"assigned",nullable(p.assigned)},{"pickup",nullable(p.pickup)},{"arrival",nullable(p.arrival)},{"treatment",nullable(p.treated)},{"recovery",nullable(p.recovered)},{"discharged",nullable(p.discharged)},{"survival",num(p.prob)},{"history",Json(std::move(p.history))}});
         }
         for(size_t i=0;i<vehicles.size();++i){auto& v=vehicles[i];dist+=v.distance;empty+=v.empty;busy+=v.busy;trips+=v.trips;

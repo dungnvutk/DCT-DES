@@ -89,3 +89,5 @@ progress { width:min(100%,360px); accent-color:#006454; }
 [hidden] { display:none !important; }
 #rPatientTable tbody tr,#rVehicleTable tbody tr { cursor:pointer; }
 #rPatientTable tbody tr:hover,#rVehicleTable tbody tr:hover { background:#eef6f4; }
+
+#dynamicCapacity { width:7rem; }

@@ -12,7 +12,7 @@ The entire simulation engine runs in native C++. A lightweight browser interface
 - **Static optimization:** five dispatch methods, ambulance-trip schedules, method comparisons, survival CDFs, and CSV export.
 - **Dynamic evacuation:** interactive playback, timeline, ambulance breakdowns, road closures, newly discovered casualties, and event-triggered reoptimization.
 - **Dynamic survival comparison:** empirical CDFs for Greedy Survival, Advanced DCT and Immediate-first under the same incident schedule.
-- **Patient menu:** plot the DCT, Weibull, and Sacco RPM survival models with zoom, pan and SVG export.
+- **Patient menu:** plot the DCT, Weibull, Sacco RPM, and stochastic survival models with zoom, pan and SVG export.
 - **Research tools:** pooled transport, configurable hospital queues, patient-level survival, stochastic incidents and travel, parallel batch experiments, tracking, facility placement search, and GPS travel-time calibration.
 - **Project management:** save and load `.dts` files, including road maps, locations, scenario settings, and static results.
 
@@ -67,20 +67,23 @@ Open **http://127.0.0.1:8080** in your browser after starting the executable. Th
 1. Select **Open map** and load a GeoJSON or OSM XML map, or choose one of the examples.
 2. Select **Add CCP**, click a location, and enter immediate and delayed casualty counts.
 3. Select **Add hospital**, click a location, and enter the ambulance count and hospital capacity.
-4. Set the survival severity (default Moderate) and simulation horizon (1–1440 minutes; default 240). Ambulance Capacity defaults to 1. It is used by the opt-in Research engine; original static and dynamic dispatch methods still transport one patient per trip.
+4. Set the survival severity (default Moderate) and simulation horizon (1–1440 minutes; default 240). Ambulance Capacity defaults to 1. It is used by Dynamic and Research. Static dispatch methods remain one-patient-per-trip.
 5. Choose a static dispatch method and click **Run simulation**, or click **Compare all** to evaluate every static method.
 6. Click **Dynamic** to simulate disruptions and changing patient demand on an imported road network.
 7. Save the configured scenario as a `.dts` project.
 
 ### Patient survival models
 
-The **Patient** menu provides three interactive reference graphs:
+The **Patient** menu provides four interactive reference graphs:
 
 | Model | Curves |
 |---|---|
 | DCT Survival Model | Six scaled log-logistic Immediate/Delayed × Low/Moderate/High curves, used by dispatch. |
 | Weibull Survival Model | Four untreated survival curves based on Sun, Argon & Ziya (2018), [doi:10.1287/mnsc.2017.2855](https://doi.org/10.1287/mnsc.2017.2855). |
 | Sacco RPM Survival Model | Thirteen triage-score trajectories (RPM 0–12), based on Sacco et al. (2005), [doi:10.1197/j.aem.2005.04.003](https://doi.org/10.1197/j.aem.2005.04.003), [blunt-trauma probabilities](https://patents.google.com/patent/US20050177393A1/en), and [Wang (2011), Table 3.1](https://d-scholarship.pitt.edu/10651/1/wy_dissertation.pdf). |
+| Stochastic Survival Model | Six Monte Carlo mean DCT-derived curves with shaded empirical 10th–90th percentile patient ranges; adjustable seed, cohort size and frailty CV. |
+
+The stochastic extension follows the multiplicative frailty framework (Balan & Putter, 2020, [A tutorial on frailty models](https://doi.org/10.1177/0962280220921889)). For a DCT baseline S₀(t) with S₀(0) = p₀, each virtual patient draws a positive lognormal frailty Z with mean 1 and coefficient of variation c. Its modeled probability is S(t | Z) = p₀ × (S₀(t)/p₀)^Z. Frailty is constant per patient; the curves decline monotonically and c = 0 recovers DCT. Default c = 0.35 is an illustrative modeling assumption, not a calibrated trauma parameter. The plot shows the mean of 1,000 samples (initial seed 42) per curve and their nearest-rank 10th–90th percentile probability range, not a confidence interval. Set seed (0–2,147,483,647), samples (100–5,000) and c (0–1), then click **Regenerate**. Indexed SplitMix64/Box–Muller sampling is shared with the Python implementation, and the six groups use common random samples. The plot does not sample actual deaths.
 
 The additional models in the Patient menu are reference visualizations; selecting a graph does not change original dispatch scoring. Research mode can explicitly select patient-specific models. Sacco curves are stepwise and stop at 360 minutes rather than extrapolating. Older projects without ambulance capacity load with the default of 1.
 
@@ -102,11 +105,22 @@ The static horizon limits **pickup time**, so hospital arrival may occur afterwa
 
 The Dynamic window simulates individual ambulances and patients under scheduled incidents.
 
+Set **Ambulance Capacity** (1–1000) in the scenario or directly in Dynamic. All four dynamic policies use it. Each trip carries up to capacity waiting patients from one CCP to one hospital, limited by available hospital beds. Beds are reserved for each assigned patient, even before pickup. Partial loads are allowed; no waiting for future patients or multi-stop pooling is modeled. Travel and loading assumptions remain those of the original Dynamic engine (instantaneous pickup/admission, constant 35 km/h). Changing capacity resets the replay and clears the comparison CDF. Map labels show onboard patients / capacity, and hovering an ambulance shows its assigned patient IDs. The status includes completed trips.
+
+With capacity >1, Greedy Survival maximizes the sum of predicted survival for each feasible batch, and Immediate-first prioritizes the number of immediate patients before arrival time. Advanced DCT retains full remaining-horizon vehicle flow; each candidate trip has an integer vehicle count x and group-specific integer passenger counts y, constrained by x ≤ sum(y) ≤ capacity × x, per-group demand and hospital beds. Onboard groups remain together during road changes, repair or replanning. Capacity 1 uses the original single-patient formulation. The rolling solve limit and fallback remain unchanged.
+
 | Policy | Description |
 |---|---|
 | **Greedy Survival** (default) | Reactive dispatch using predicted patient survival and current road access. |
 | **Immediate-first** | Reactive dispatch prioritizing immediate casualties, then earliest predicted arrival. |
 | **Advanced DCT** | Event-triggered rolling-horizon MILP that reoptimizes the remaining evacuation plan, including ambulance positions and onboard patients. |
+| **Reinforcement Learning** | Scenario-trained tabular Monte Carlo control chooses a feasible dispatch heuristic at each idle-ambulance decision. |
+
+### Dynamic reinforcement learning
+
+RL trains in the same C++ event engine on up to 200 nominal episodes (fixed seed 0 by default). The state consists of nearest hospital, elapsed-horizon bucket, immediate-patient share, remaining waiting-patient share, and free-bed-to-waiting-patient ratio, each of the latter four discretized into four buckets. Its three actions are survival-maximizing batch selection, earliest predicted arrival, and immediate-first batch selection. Every-visit Monte Carlo estimates the remaining realized team reward (sum of survival probabilities for patients admitted by the horizon, minus reward already earned at the decision). Epsilon-greedy training anneals exploration from 0.60 toward 0.05; evaluation uses the learned greedy action, falling back to the survival rule for unseen states. It filters candidate trips to predicted arrival within the horizon and uses the same route, reservation, and batch logic regardless of the action.
+
+Training excludes the real scheduled incidents, so RL does not receive future event information. During evaluation it responds to discovery, failure, repair, and closures through the live state and feasible route choices. It does **not** retrain after incidents. This is a lightweight scenario-specific heuristic-selection RL baseline, not a neural network, a direct patient-level RL optimizer, or a guaranteed improvement over Greedy Survival/Advanced DCT. The state is intentionally approximate; unexpected events can produce unseen states. Training reuses the routing cache and stops after a bounded work budget (5 million patient/group/candidate inspection units), retaining completed episodes only. The Dynamic status reports completed episodes and learned states; the API also reports unseen-state dispatches and rule counts under the `rl` result object. The CDF includes RL automatically. Optional JSON inputs `"rl_training_episodes"` (1–200) and `"rl_seed"` (0–2147483647) control reproducible training. Original dynamic experiments include RL and report its training counts. Fixed-seed training is deterministic on the same build.
 
 ### Controls and incidents
 
@@ -126,7 +140,7 @@ The dynamic map legend identifies ambulances by driving-to-pickup, transporting,
 
 ### Survival CDF
 
-Click **Survival CDF** to compare all three dynamic policies from minute zero to the same observation horizon, using identical initial inputs and scheduled incidents.
+Click **Survival CDF** to compare all four dynamic policies from minute zero to the same observation horizon, using identical initial inputs and scheduled incidents.
 
 - **Horizontal axis:** survival probability at hospital arrival.
 - **Vertical axis:** cumulative percentage of all patients.
@@ -151,7 +165,7 @@ The application can open earlier Python version 3 `.dts` road projects and versi
 
 ## Extended research workflow
 
-The **Research**, **Experiment**, **Placement**, and **GPS validation** menu buttons provide an opt-in research environment. The original static policies, Advanced DCT dynamic policy, published paper benchmarks, and old project settings are preserved. A routable road map is required for the extended engine. Research settings, hospital resource counts, patient overrides, incidents and ambulance capacity are saved in native `.dts` projects. They do not silently alter the original engines.
+The **Research**, **Experiment**, **Placement**, and **GPS validation** menu buttons provide an opt-in research environment. The original static policies and published paper benchmarks are preserved. Dynamic supports multiple-patient transport independently of Research, with the prior behavior at capacity 1. A routable road map is required for the extended engine. Research settings, hospital resource counts, patient overrides, incidents and ambulance capacity are saved in native `.dts` projects. They do not silently alter the original engines.
 
 ### 1. Multi-patient ambulance trips
 
@@ -171,7 +185,7 @@ Configure hospital bed counts in the scenario editor, and medical-team/operating
 
 ### 3. Individual patients and heterogeneous road speeds
 
-Research supports model choice and individual initial-patient overrides: DCT severity, Weibull published case, Sacco RPM, injury minutes before start, triage, lifetime multiplier, treatment and recovery durations. Patient IDs are assigned in CCP order, immediate then delayed, prior to overrides. Sacco curves are not extrapolated beyond 360 adjusted minutes; invalid horizons/parameters are rejected. The additional survival curves are illustrative literature models, not validated clinical decision models.
+Research supports model choice and individual initial-patient overrides: DCT severity, Weibull published case, Sacco RPM, stochastic DCT frailty, injury minutes before start, triage, lifetime multiplier, treatment and recovery durations. Patient IDs are assigned in CCP order, immediate then delayed, prior to overrides. Sacco curves are not extrapolated beyond 360 adjusted minutes; invalid horizons/parameters are rejected. The additional survival curves are illustrative literature models, not validated clinical decision models.
 
 New GeoJSON and OSM imports preserve `road_types` (highway tags) and a local geographic projection. Set base speed and optional speed overrides such as `{"primary":50,"residential":25,"track":15}`. Research uses time-weighted shortest paths and segment-specific travel durations; unclassified/older roads use base speed, short marker access connectors use 35 km/h. Duplicate road segments retain the first class. Original engines continue to use distance-based routing and 35 km/h.
 
@@ -186,9 +200,11 @@ For instance, a hospital capacity incident is:
 
 Research results show an interactive minute slider and play/pause, vehicle phase and onboard/reserved patient IDs, hospital queue/bed counts, patient histories and ambulance trip records. Final metrics include survival by triage, arrivals, treatment starts, evacuation and pickup waiting times measured since injury, treatment wait since handover, distance, empty travel, utilization, trips, optimization time and fallbacks. Export full JSON, individual patient CSV, and completed trip CSV. Playback and tracking may be disabled for large experiments.
 
+**Stochastic frailty scoring in Research:** Choose **Stochastic (DCT frailty)** as the default patient model or in an individual patient override. Set **Stochastic frailty CV** (default 0.35) and the Research seed. One positive frailty is assigned deterministically by seed and patient ID (index ID−1), including newly discovered patients, and remains fixed throughout the simulation; the same initial patients receive the same frailty across dispatch policies. It modifies the DCT probability used in dispatch predictions and scoring at admission/treatment initiation; the exported patient rows record `frailty` (1 for non-stochastic models). For stochastic patients the existing lifetime multiplier can additionally scale elapsed time before computing frailty-adjusted survival; set Lifetime multiplier CV to 0 to isolate the new frailty uncertainty. Frailty CV 0 recovers DCT at identical elapsed times. The model computes expected survivors, not sampled binary deaths; no original Static or Dynamic default changes. Experiments reuse the selected model and sample frailties from each replication seed. JSON: `research.patient_model = "stochastic"`, `research.stochastic_cv = 0.35`; patient override `model = "stochastic"`. Configure these in Research before running a sweep.
+
 ### 5. Experiment and Monte Carlo
 
-Save the Research assumptions first. Use **Experiment** to sweep total fleet size, ambulance capacity, severity, policies and replication seeds. Fleet counts are allocated proportionally to the initial hospital fleets (or evenly if all are zero). Fixed ambulance-ID incidents are ambiguous with a changing total fleet and are rejected. Each configuration is run with common replication seeds; stochastic travel/service draws made during dispatch are policy-dependent, so seed pairing is not identical leg-by-leg. For the original deterministic engines, select **Original dynamic** or **Original static**, capacity 1, and one replication. Static and dynamic horizon semantics differ, so these modes are kept separate.
+Save the Research assumptions first. Use **Experiment** to sweep total fleet size, ambulance capacity, severity, policies and replication seeds. Fleet counts are allocated proportionally to the initial hospital fleets (or evenly if all are zero). Fixed ambulance-ID incidents are ambiguous with a changing total fleet and are rejected. Each configuration is run with common replication seeds; stochastic travel/service draws made during dispatch are policy-dependent, so seed pairing is not identical leg-by-leg. For deterministic comparisons select **Original dynamic** or **Original static** and one replication. Original dynamic supports capacity sweeps; Original static requires capacity 1. Static and dynamic horizon semantics differ, so these modes are kept separate.
 
 The experiment runner is native C++ with up to eight workers. Research batch MILP solves are serialized to avoid concurrent HiGHS scheduler issues; legacy MILP experiments run single-worker. The browser polls progress and may cancel after current runs finish; already completed runs are retained. Up to 10,000 runs per request and 250,000 trajectory sample points. The summary includes mean, sample SD, approximate normal 95% confidence intervals (not reported for a single run), paired survivor-score differences against the first selected policy, final metrics and mean survival trajectories with confidence intervals. Failed runs are surfaced rather than silently treated as zero. Export raw runs, summary CSV, or full JSON (including aggregated trajectories). This is exploratory analysis; use sufficient repetitions and independent validation before drawing research conclusions.
 
@@ -242,7 +258,7 @@ A research scenario uses normal project fields and optional `research`, `events`
 ./build/digital_twin --verify-paper
 ```
 
-The map commands emit normalized JSON geometry. The static run accepts native C++ projects with `"method": "All"` to evaluate all five methods. Dynamic inputs use the scenario fields plus `"policy"` (Greedy Survival, Advanced DCT, Immediate-first, or All) and an optional `"events"` array. See [test/dynamic.cpp](test/dynamic.cpp) for an executable sample with incidents.
+The map commands emit normalized JSON geometry. The static run accepts native C++ projects with `"method": "All"` to evaluate all five methods. Dynamic inputs use the scenario fields plus `"policy"` (Greedy Survival, Advanced DCT, Immediate-first, Reinforcement Learning, or All) and an optional `"events"` array. See [test/dynamic.cpp](test/dynamic.cpp) for an executable sample with incidents.
 
 ## Research verification
 
@@ -283,7 +299,7 @@ Measured on the same Linux runner with GCC `-O1`, HiGHS and Expat, comparing the
 | Static RL, 600 patients | 0.130 s | 0.049 s | 2.66× |
 | Static routing + Greedy Survival, 85 × 85 grid | 0.047 s | 0.039 s | 1.20× |
 
-The benchmark outputs matched exactly after excluding elapsed-runtime fields. Twelve additional mixed-incident scenarios matched all three dynamic policy outputs, and all six published benchmark cases still passed. These are synthetic tests, not performance guarantees for operational maps. DCT and Advanced DCT remain solver-bound on hard instances; a small incident/replan workload showed no reliable speedup. For deployment, build in Release mode; no approximations or fast-math flags were introduced.
+The benchmark outputs matched exactly after excluding elapsed-runtime fields. Twelve additional mixed-incident scenarios matched the three pre-RL dynamic policy outputs, and all six published benchmark cases still passed. These are synthetic tests, not performance guarantees for operational maps. DCT and Advanced DCT remain solver-bound on hard instances; a small incident/replan workload showed no reliable speedup. For deployment, build in Release mode; no approximations or fast-math flags were introduced.
 
 ## Reference and limitations
 

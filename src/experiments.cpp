@@ -26,10 +26,10 @@ std::vector<int> sweep(const Json& spec,const char* key,int fallback,int min,int
 }
 std::vector<std::string> selectedPolicies(const Json& spec,const std::string& mode){
     bool legacy=mode!="research",stat=mode=="legacy_static";
-    if(!spec.contains("policies"))return stat?std::vector<std::string>(Methods.begin(),Methods.end()):legacy?std::vector<std::string>{"Greedy Survival","Advanced DCT","Immediate-first"}:std::vector<std::string>{"Greedy Survival","Immediate-first","Batch MILP"};
+    if(!spec.contains("policies"))return stat?std::vector<std::string>(Methods.begin(),Methods.end()):legacy?std::vector<std::string>{"Greedy Survival","Advanced DCT","Immediate-first","Reinforcement Learning"}:std::vector<std::string>{"Greedy Survival","Immediate-first","Batch MILP"};
     std::vector<std::string> out;
     for(auto& p:array(required(spec,"policies"))){auto name=string(p);
-        if(stat?std::find(Methods.begin(),Methods.end(),name)==Methods.end():legacy?(name!="Greedy Survival"&&name!="Advanced DCT"&&name!="Immediate-first"):!validPolicy(name))throw std::runtime_error("Policy unavailable in selected experiment mode");
+        if(stat?std::find(Methods.begin(),Methods.end(),name)==Methods.end():legacy?(name!="Greedy Survival"&&name!="Advanced DCT"&&name!="Immediate-first"&&name!="Reinforcement Learning"):!validPolicy(name))throw std::runtime_error("Policy unavailable in selected experiment mode");
         if(std::find(out.begin(),out.end(),name)==out.end())out.push_back(name);}
     if(out.empty())throw std::runtime_error("Select at least one policy");
     return out;
@@ -53,7 +53,9 @@ Json legacyMetrics(Json task,const std::string& policy,bool staticMode=false){
         // Original dynamic comparison: omit playback frames for experiments.
         const auto r=runDynamic(task);
         const auto& row=required(r,policy);const auto& f=required(row,"final");
-        double score=required(f,"score").get<double>();return Json(Object{{"score",num(score)},{"arrived",required(f,"admitted")},{"treated",required(f,"admitted")},{"total",required(f,"total")},{"fallbacks",required(f,"fallbacks")},{"solves",required(f,"replans")}});
+        double score=required(f,"score").get<double>();Object metrics{{"score",num(score)},{"arrived",required(f,"admitted")},{"treated",required(f,"admitted")},{"total",required(f,"total")},{"fallbacks",required(f,"fallbacks")},{"solves",required(f,"replans")},{"trips",required(f,"completed_trips")}};
+        if(row.contains("rl")){const auto& rl=required(row,"rl");for(auto key:{"training_episodes","training_decisions","learned_states","unseen_state_dispatches"})metrics[key]=required(rl,key);}
+        return Json(std::move(metrics));
     }
     task.get<Object>()["method"]=Json(policy);auto r=runScenario(task);
     auto& results=required(r,"results");if(!results.contains(policy))throw std::runtime_error("Static policy failed");
@@ -91,7 +93,8 @@ Json runExperimentsControlled(const Json& request,const std::function<void(int,i
     int reps=whole(spec,"repetitions",10,1,1000),seed=whole(spec,"seed",1,0,2147482647),workers=whole(spec,"workers",2,1,8);
     auto fleets=sweep(spec,"fleets",-1,1,2500),caps=sweep(spec,"capacities",whole(project,"ambulance_capacity",1,1,1000),1,1000),curves=sweep(spec,"curves",whole(project,"curve",2,1,3),1,3);
     auto policies=selectedPolicies(spec,mode);
-    if(legacy&&(reps!=1||caps.size()!=1||caps.front()!=1))throw std::runtime_error("Legacy comparison is deterministic and one patient per trip; use research mode for Monte Carlo/capacity sweeps");
+    if(legacy&&reps!=1)throw std::runtime_error("Original engines are deterministic; use one repetition or Research for Monte Carlo");
+    if(mode=="legacy_static"&&(caps.size()!=1||caps.front()!=1))throw std::runtime_error("Original static methods support only capacity 1; use Original dynamic or Research for capacity sweeps");
     if(legacy&&(std::find(policies.begin(),policies.end(),"Advanced DCT")!=policies.end()||std::find(policies.begin(),policies.end(),"DCT")!=policies.end()))workers=1;
     size_t count=size_t(reps)*fleets.size()*caps.size()*curves.size()*policies.size();
     if(count>10000)throw std::runtime_error("Limit experiments to 10,000 runs per request");
