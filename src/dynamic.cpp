@@ -8,6 +8,7 @@
 #include <memory>
 #include <numeric>
 #include <queue>
+#include <random>
 #include <set>
 #include <stdexcept>
 #include <tuple>
@@ -64,6 +65,48 @@ struct Milp {
         return selected;
     }
 };
+// Monte Carlo control over a small set of feasible dispatch heuristics.
+// The coarse state summarizes the current fleet/bed/demand context; the
+// action selects a ranking rule, never an unconstrained patient assignment.
+using RlState=std::array<int,5>; // nearest hospital, time, urgent share, waiting share, bed pressure
+struct RlValue {double mean=0;int visits=0;};
+struct RlTrace {RlState state;int action;double earned;};
+struct TrainingBudget {};
+struct DynamicRl {
+    int episodes=200,seed=0,completed=0,trainingDecisions=0,unseen=0;
+    bool training=false;
+    size_t work=0;
+    static constexpr size_t workLimit=5'000'000;
+    double epsilon=0;
+    std::mt19937 rng;
+    std::map<RlState,std::array<RlValue,3>> values;
+    std::vector<RlTrace> trace;
+    std::array<int,3> actions{};
+    DynamicRl(int episodes,int seed):episodes(episodes),seed(seed),rng(seed){}
+    void spend(size_t n){if(training){work+=n;if(work>workLimit)throw TrainingBudget{};}}
+    std::pair<int,bool> select(const RlState& state) {
+        int best=0;bool seen=false;double maximum=-inf;
+        if(auto it=values.find(state);it!=values.end())for(int a=0;a<3;++a){
+            const auto& v=it->second[a];if(v.visits&&v.mean>maximum){best=a;maximum=v.mean;seen=true;}
+        }
+        if(training&&std::uniform_real_distribution<double>(0,1)(rng)<epsilon)
+            best=std::uniform_int_distribution<int>(0,2)(rng);
+        return {best,seen};
+    }
+    void record(const RlState& state,int action,bool seen,double earned){
+        if(training)trace.push_back({state,action,earned});
+        else {++actions[action];unseen+=!seen;}
+    }
+    void learn(double total){
+        // Every-visit Monte Carlo: realized team reward remaining after
+        // each decision, not a proxy prediction or a greedy-label target.
+        for(auto& t:trace){auto& v=values[t.state][t.action];v.mean+=(std::max(0.,total-t.earned)-v.mean)/++v.visits;}
+        trainingDecisions+=int(trace.size());++completed;
+    }
+    Json info()const{return Json(Object{{"seed",num(seed)},{"requested_episodes",num(episodes)},{"training_episodes",num(completed)},
+        {"training_decisions",num(trainingDecisions)},{"learned_states",num(values.size())},{"budget_limited",Json(work>workLimit)},
+        {"unseen_state_dispatches",num(unseen)},{"action_counts",Json(Object{{"Greedy Survival",num(actions[0])},{"Earliest Arrival",num(actions[1])},{"Immediate-first",num(actions[2])}})}});}
+};
 struct Engine {
     int horizon,curve,capacity;bool advanced,immediate,dirty=true,fallback=false; int replans=0,fallbacks=0,seq=0;
     double time=0,scale;std::vector<Line> segments,open;
@@ -73,7 +116,11 @@ struct Engine {
     std::map<std::pair<Point,Point>,std::optional<Route>> cache;
     std::optional<RoadNetwork> network;
     Array log;
-    Engine(const Json&s,bool adv,bool imm=false):advanced(adv),immediate(imm) {
+    std::optional<DynamicRl> rl;
+    double earned=0;
+    Engine(const Json&s,bool adv,bool imm=false,bool learn=false):advanced(adv),immediate(imm) {
+        if(learn)rl.emplace(s.contains("rl_training_episodes")?integer(required(s,"rl_training_episodes"),1,200):200,
+                            s.contains("rl_seed")?integer(required(s,"rl_seed"),0,2147483647):0);
         horizon=s.contains("horizon")?integer(required(s,"horizon"),1,1440):Horizon;
         curve=(s.contains("curve")?integer(required(s,"curve"),1,3):DefaultCurve);
         capacity=s.contains("ambulance_capacity")?integer(required(s,"ambulance_capacity"),1,1000):1;
@@ -149,6 +196,7 @@ struct Engine {
             if(v.phase==Phase::Stranded)delivery(i);
             if(v.phase!=Phase::Idle)continue;
             if(!grouped){
+                if(rl)rl->spend(patients.size()+vehicles.size());
                 for(int p=0;p<int(patients.size());++p)if(patients[p].state==State::Waiting){
                     const auto& q=patients[p];waiting[{q.site,q.triage,q.injury}].push_back(p);
                 }
@@ -156,7 +204,23 @@ struct Engine {
             }
             if(waiting.empty())continue;
             std::vector<std::vector<decltype(waiting.begin())>> groups(sites.size());
-            for(auto it=waiting.begin();it!=waiting.end();++it)groups[std::get<0>(it->first)].push_back(it);
+            int count=0,urgentCount=0;
+            for(auto it=waiting.begin();it!=waiting.end();++it){
+                groups[std::get<0>(it->first)].push_back(it);
+                if(rl){count+=int(it->second.size());if(std::get<1>(it->first)==0)urgentCount+=int(it->second.size());}
+            }
+            int rule=immediate?2:0;RlState state{};bool seen=false;
+            if(rl){
+                int origin=0;double nearest=inf;
+                for(int h=0;h<int(hospitals.size());++h){
+                    double d=std::hypot(v.position[0]-hospitals[h][0],v.position[1]-hospitals[h][1]);
+                    if(d<nearest){nearest=d;origin=h;}
+                }
+                int freeBeds=std::accumulate(beds.begin(),beds.end(),0);
+                state={origin,std::min(3,int(time*4/horizon)),std::min(3,urgentCount*4/count),
+                    std::min(3,count*4/int(patients.size())),std::min(3,freeBeds*4/count)};
+                std::tie(rule,seen)=rl->select(state);
+            }
             using Rank=std::tuple<double,int,size_t,size_t>;
             using Choice=std::tuple<double,double,int,std::vector<int>,int>;
             std::optional<Choice> best;const Route* bestPath=nullptr;
@@ -166,26 +230,34 @@ struct Engine {
                 for(int h=0;h<int(hospitals.size());++h){
                     int limit=std::min(capacity,beds[h]);if(limit<=0)continue;
                     const auto& inward=route(sites[s],hospitals[h]);if(!inward)continue;
-                    double at=time+dt(*outward)+dt(*inward);
+                    double at=time+std::max(dt(*outward),1e-6)+std::max(dt(*inward),1e-6);
+                    if(!rl)at=time+dt(*outward)+dt(*inward); // preserve original heuristic ties
+                    if(rl){
+                        // Only admit actions predicted to arrive by the observation horizon.
+                        if(at>horizon)continue;
+                        rl->spend(1+groups[s].size());
+                    }
                     std::priority_queue<Rank,std::vector<Rank>,std::greater<>> order;
                     std::vector<double> scores;
                     for(size_t g=0;g<groups[s].size();++g){
                         auto it=groups[s][g];auto [site,triage,injury]=it->first;
                         double prob=survival(curve,triage,at-injury);scores.push_back(prob);
-                        order.emplace(immediate?double(triage):-prob,it->second.front(),g,0);
+                        order.emplace(rule==2?double(triage):-prob,it->second.front(),g,0);
                     }
                     std::vector<int> batch;double total=0;int urgent=0;
                     while(!order.empty()&&int(batch.size())<limit){
+                        if(rl)rl->spend(1);
                         auto [rank,p,g,index]=order.top();order.pop();batch.push_back(p);total+=scores[g];urgent+=patients[p].triage==0;
                         const auto& ids=groups[s][g]->second;
                         if(index+1<ids.size())order.emplace(rank,ids[index+1],g,index+1);
                     }
                     if(batch.empty())continue;
-                    Choice choice{immediate?-double(urgent):-total,at,-int(batch.size()),std::move(batch),h};
+                    Choice choice{rule==1?at:rule==2?-double(urgent):-total,rule==1?-total:at,-int(batch.size()),std::move(batch),h};
                     if(!best||choice<*best){best=std::move(choice);bestPath=&*outward;}
                 }
             }
             if(best){
+                if(rl)rl->record(state,rule,seen,earned);
                 auto& batch=std::get<3>(*best);int h=std::get<4>(*best);
                 for(int p:batch){auto& q=patients[p];q.state=State::Reserved;
                     auto it=waiting.find({q.site,q.triage,q.injury});it->second.pop_front();if(it->second.empty())waiting.erase(it);}
@@ -194,7 +266,7 @@ struct Engine {
             }
         }
     }
-    void greedy(){if(capacity==1)greedySingle();else greedyBatch();}
+    void greedy(){if(capacity==1&&!rl)greedySingle();else greedyBatch();}
     void start(int i) {
         auto&v=vehicles[i];if(plan[i].empty())return;auto a=std::move(plan[i].front());plan[i].pop_front();
         if(a.patients.empty()||a.patients.size()>size_t(capacity))throw std::runtime_error("Invalid rolling batch");
@@ -342,7 +414,7 @@ struct Engine {
         if(e.kind==Kind::Arrival){auto&v=vehicles[e.id];if(v.token!=e.token)return;
             if(v.phase==Phase::Pickup){for(int p:v.patients)patients[p].state=State::Onboard;if(advanced&&(!fallback||dirty)){if(dirty){v.phase=Phase::Stranded;v.path.clear();}else{auto r=route(v.position,hospitals[v.hospital]);if(!r)throw std::runtime_error("Delivery route unavailable");drive(e.id,Phase::Delivery,std::move(*r),v.inbound);}}else delivery(e.id);}
             else if(v.phase==Phase::Delivery){
-                for(int id:v.patients){auto&p=patients[id];p.state=State::Admitted;p.arrival=time;p.probability=survival(curve,p.triage,time-p.injury);}
+                for(int id:v.patients){auto&p=patients[id];p.state=State::Admitted;p.arrival=time;p.probability=survival(curve,p.triage,time-p.injury);if(rl)earned+=p.probability;}
                 ++v.trips;v.patients.clear();v.hospital=-1;v.phase=Phase::Idle;v.path.clear();
             }return;
         }
@@ -356,6 +428,28 @@ struct Engine {
     }
     void step(){double t=std::get<0>(queue.top());advance(t);while(!queue.empty()&&std::get<0>(queue.top())==t){auto e=std::get<3>(queue.top());queue.pop();apply(e);}dispatch();}
     void run(double until){if(!queue.empty()&&std::get<0>(queue.top())==time)step();else dispatch();while(!queue.empty()&&std::get<0>(queue.top())<=until)step();advance(until);}
+    void trainRl(){
+        // Train on the initial conditions only. Save the real incident
+        // queue and restore it untouched before evaluation. Reuse the same
+        // routing cache across nominal episodes instead of rebuilding maps.
+        if(!rl)return;
+        auto initialPatients=patients;auto initialVehicles=vehicles;auto initialBeds=beds;
+        auto realEvents=std::move(queue);const int initialSeq=seq;
+        auto reset=[&](){patients=initialPatients;vehicles=initialVehicles;beds=initialBeds;queue={};time=0;earned=0;seq=0;};
+        rl->training=true;
+        for(int episode=0;episode<rl->episodes;++episode){
+            reset();rl->trace.clear();
+            rl->epsilon=0.05+0.55*(1.-double(episode)/std::max(1,rl->episodes-1));
+            try {
+                rl->spend(patients.size()+vehicles.size());
+                run(horizon);
+            }catch(const TrainingBudget&){break;}
+            rl->learn(earned);
+            if(rl->trace.empty())break; // no feasible nominal decision
+        }
+        rl->trace.clear();rl->training=false;reset();queue=std::move(realEvents);seq=initialSeq;
+        log.emplace_back("RL training: "+std::to_string(rl->completed)+" episodes, "+std::to_string(rl->values.size())+" learned states; future incidents excluded");
+    }
     double probability(const Patient&p)const{return p.probability;}
     Json frame()const{Array positions,blocked;positions.reserve(vehicles.size());int admitted=0;double score=0;
         int trips=0;
@@ -372,23 +466,27 @@ struct Engine {
         return Json(Object{{"minute",num(time)},{"vehicles",Json(positions)},{"closed",Json(blocked)},{"admitted",num(admitted)},{"total",num(patients.size())},{"score",num(score)},{"replans",num(replans)},{"fallbacks",num(fallbacks)},{"completed_trips",num(trips)},{"ambulance_capacity",num(capacity)}});
     }
     Json result(bool frames) {
+        trainRl();
         Array snapshots;
         if(frames)snapshots.reserve(horizon+1);
         if(frames){if(vehicles.size()*static_cast<size_t>(horizon+1)>250000)throw std::runtime_error("Too many playback frames; shorten the horizon");for(int t=0;t<=horizon;++t){run(t);snapshots.push_back(frame());}}
         else run(horizon);
         Array probs,roads;for(auto&p:patients)probs.push_back(num(probability(p)));
         for(auto&s:segments)roads.emplace_back(Array{xy(s[0]),xy(s[1])});
-        return Json(Object{{"final",frame()},{"probabilities",Json(probs)},{"frames",Json(snapshots)},{"segments",Json(roads)},{"log",Json(log)}});
+        Object result{{"final",frame()},{"probabilities",Json(probs)},{"frames",Json(snapshots)},{"segments",Json(roads)},{"log",Json(log)}};
+        if(rl)result["rl"]=rl->info();
+        return Json(std::move(result));
     }
 };
 }
 Json runDynamic(const Json& s){
-    auto policy=string(required(s,"policy"));if(policy!="Greedy Survival"&&policy!="Advanced DCT"&&policy!="Immediate-first"&&policy!="All")throw std::runtime_error("Unknown dynamic policy");
+    auto policy=string(required(s,"policy"));if(policy!="Greedy Survival"&&policy!="Advanced DCT"&&policy!="Immediate-first"&&policy!="Reinforcement Learning"&&policy!="All")throw std::runtime_error("Unknown dynamic policy");
     const bool frames=policy!="All"&&!(s.contains("summary_only")&&required(s,"summary_only").is<bool>()&&required(s,"summary_only").get<bool>());
     Object results;
     if(policy=="All"||policy=="Greedy Survival"){Engine e(s,false);results.emplace("Greedy Survival",e.result(frames));}
     if(policy=="All"||policy=="Advanced DCT"){Engine e(s,true);results.emplace("Advanced DCT",e.result(frames));}
     if(policy=="All"||policy=="Immediate-first"){Engine e(s,false,true);results.emplace("Immediate-first",e.result(frames));}
+    if(policy=="All"||policy=="Reinforcement Learning"){Engine e(s,false,false,true);results.emplace("Reinforcement Learning",e.result(frames));}
     return Json(results);
 }
 }

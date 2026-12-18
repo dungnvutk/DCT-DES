@@ -102,7 +102,7 @@ The static horizon limits **pickup time**, so hospital arrival may occur afterwa
 
 The Dynamic window simulates individual ambulances and patients under scheduled incidents.
 
-Set **Ambulance Capacity** (1–1000) in the scenario or directly in Dynamic. All three dynamic policies use it. Each trip carries up to capacity waiting patients from one CCP to one hospital, limited by available hospital beds. Beds are reserved for each assigned patient, even before pickup. Partial loads are allowed; no waiting for future patients or multi-stop pooling is modeled. Travel and loading assumptions remain those of the original Dynamic engine (instantaneous pickup/admission, constant 35 km/h). Changing capacity resets the replay and clears the comparison CDF. Map labels show onboard patients / capacity, and hovering an ambulance shows its assigned patient IDs. The status includes completed trips.
+Set **Ambulance Capacity** (1–1000) in the scenario or directly in Dynamic. All four dynamic policies use it. Each trip carries up to capacity waiting patients from one CCP to one hospital, limited by available hospital beds. Beds are reserved for each assigned patient, even before pickup. Partial loads are allowed; no waiting for future patients or multi-stop pooling is modeled. Travel and loading assumptions remain those of the original Dynamic engine (instantaneous pickup/admission, constant 35 km/h). Changing capacity resets the replay and clears the comparison CDF. Map labels show onboard patients / capacity, and hovering an ambulance shows its assigned patient IDs. The status includes completed trips.
 
 With capacity >1, Greedy Survival maximizes the sum of predicted survival for each feasible batch, and Immediate-first prioritizes the number of immediate patients before arrival time. Advanced DCT retains full remaining-horizon vehicle flow; each candidate trip has an integer vehicle count x and group-specific integer passenger counts y, constrained by x ≤ sum(y) ≤ capacity × x, per-group demand and hospital beds. Onboard groups remain together during road changes, repair or replanning. Capacity 1 uses the original single-patient formulation. The rolling solve limit and fallback remain unchanged.
 
@@ -111,6 +111,13 @@ With capacity >1, Greedy Survival maximizes the sum of predicted survival for ea
 | **Greedy Survival** (default) | Reactive dispatch using predicted patient survival and current road access. |
 | **Immediate-first** | Reactive dispatch prioritizing immediate casualties, then earliest predicted arrival. |
 | **Advanced DCT** | Event-triggered rolling-horizon MILP that reoptimizes the remaining evacuation plan, including ambulance positions and onboard patients. |
+| **Reinforcement Learning** | Scenario-trained tabular Monte Carlo control chooses a feasible dispatch heuristic at each idle-ambulance decision. |
+
+### Dynamic reinforcement learning
+
+RL trains in the same C++ event engine on up to 200 nominal episodes (fixed seed 0 by default). The state consists of nearest hospital, elapsed-horizon bucket, immediate-patient share, remaining waiting-patient share, and free-bed-to-waiting-patient ratio, each of the latter four discretized into four buckets. Its three actions are survival-maximizing batch selection, earliest predicted arrival, and immediate-first batch selection. Every-visit Monte Carlo estimates the remaining realized team reward (sum of survival probabilities for patients admitted by the horizon, minus reward already earned at the decision). Epsilon-greedy training anneals exploration from 0.60 toward 0.05; evaluation uses the learned greedy action, falling back to the survival rule for unseen states. It filters candidate trips to predicted arrival within the horizon and uses the same route, reservation, and batch logic regardless of the action.
+
+Training excludes the real scheduled incidents, so RL does not receive future event information. During evaluation it responds to discovery, failure, repair, and closures through the live state and feasible route choices. It does **not** retrain after incidents. This is a lightweight scenario-specific heuristic-selection RL baseline, not a neural network, a direct patient-level RL optimizer, or a guaranteed improvement over Greedy Survival/Advanced DCT. The state is intentionally approximate; unexpected events can produce unseen states. Training reuses the routing cache and stops after a bounded work budget (5 million patient/group/candidate inspection units), retaining completed episodes only. The Dynamic status reports completed episodes and learned states; the API also reports unseen-state dispatches and rule counts under the `rl` result object. The CDF includes RL automatically. Optional JSON inputs `"rl_training_episodes"` (1–200) and `"rl_seed"` (0–2147483647) control reproducible training. Original dynamic experiments include RL and report its training counts. Fixed-seed training is deterministic on the same build.
 
 ### Controls and incidents
 
@@ -130,7 +137,7 @@ The dynamic map legend identifies ambulances by driving-to-pickup, transporting,
 
 ### Survival CDF
 
-Click **Survival CDF** to compare all three dynamic policies from minute zero to the same observation horizon, using identical initial inputs and scheduled incidents.
+Click **Survival CDF** to compare all four dynamic policies from minute zero to the same observation horizon, using identical initial inputs and scheduled incidents.
 
 - **Horizontal axis:** survival probability at hospital arrival.
 - **Vertical axis:** cumulative percentage of all patients.
@@ -246,7 +253,7 @@ A research scenario uses normal project fields and optional `research`, `events`
 ./build/digital_twin --verify-paper
 ```
 
-The map commands emit normalized JSON geometry. The static run accepts native C++ projects with `"method": "All"` to evaluate all five methods. Dynamic inputs use the scenario fields plus `"policy"` (Greedy Survival, Advanced DCT, Immediate-first, or All) and an optional `"events"` array. See [test/dynamic.cpp](test/dynamic.cpp) for an executable sample with incidents.
+The map commands emit normalized JSON geometry. The static run accepts native C++ projects with `"method": "All"` to evaluate all five methods. Dynamic inputs use the scenario fields plus `"policy"` (Greedy Survival, Advanced DCT, Immediate-first, Reinforcement Learning, or All) and an optional `"events"` array. See [test/dynamic.cpp](test/dynamic.cpp) for an executable sample with incidents.
 
 ## Research verification
 
@@ -287,7 +294,7 @@ Measured on the same Linux runner with GCC `-O1`, HiGHS and Expat, comparing the
 | Static RL, 600 patients | 0.130 s | 0.049 s | 2.66× |
 | Static routing + Greedy Survival, 85 × 85 grid | 0.047 s | 0.039 s | 1.20× |
 
-The benchmark outputs matched exactly after excluding elapsed-runtime fields. Twelve additional mixed-incident scenarios matched all three dynamic policy outputs, and all six published benchmark cases still passed. These are synthetic tests, not performance guarantees for operational maps. DCT and Advanced DCT remain solver-bound on hard instances; a small incident/replan workload showed no reliable speedup. For deployment, build in Release mode; no approximations or fast-math flags were introduced.
+The benchmark outputs matched exactly after excluding elapsed-runtime fields. Twelve additional mixed-incident scenarios matched the three pre-RL dynamic policy outputs, and all six published benchmark cases still passed. These are synthetic tests, not performance guarantees for operational maps. DCT and Advanced DCT remain solver-bound on hard instances; a small incident/replan workload showed no reliable speedup. For deployment, build in Release mode; no approximations or fast-math flags were introduced.
 
 ## Reference and limitations
 

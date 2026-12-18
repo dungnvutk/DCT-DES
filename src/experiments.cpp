@@ -26,10 +26,10 @@ std::vector<int> sweep(const Json& spec,const char* key,int fallback,int min,int
 }
 std::vector<std::string> selectedPolicies(const Json& spec,const std::string& mode){
     bool legacy=mode!="research",stat=mode=="legacy_static";
-    if(!spec.contains("policies"))return stat?std::vector<std::string>(Methods.begin(),Methods.end()):legacy?std::vector<std::string>{"Greedy Survival","Advanced DCT","Immediate-first"}:std::vector<std::string>{"Greedy Survival","Immediate-first","Batch MILP"};
+    if(!spec.contains("policies"))return stat?std::vector<std::string>(Methods.begin(),Methods.end()):legacy?std::vector<std::string>{"Greedy Survival","Advanced DCT","Immediate-first","Reinforcement Learning"}:std::vector<std::string>{"Greedy Survival","Immediate-first","Batch MILP"};
     std::vector<std::string> out;
     for(auto& p:array(required(spec,"policies"))){auto name=string(p);
-        if(stat?std::find(Methods.begin(),Methods.end(),name)==Methods.end():legacy?(name!="Greedy Survival"&&name!="Advanced DCT"&&name!="Immediate-first"):!validPolicy(name))throw std::runtime_error("Policy unavailable in selected experiment mode");
+        if(stat?std::find(Methods.begin(),Methods.end(),name)==Methods.end():legacy?(name!="Greedy Survival"&&name!="Advanced DCT"&&name!="Immediate-first"&&name!="Reinforcement Learning"):!validPolicy(name))throw std::runtime_error("Policy unavailable in selected experiment mode");
         if(std::find(out.begin(),out.end(),name)==out.end())out.push_back(name);}
     if(out.empty())throw std::runtime_error("Select at least one policy");
     return out;
@@ -53,7 +53,9 @@ Json legacyMetrics(Json task,const std::string& policy,bool staticMode=false){
         // Original dynamic comparison: omit playback frames for experiments.
         const auto r=runDynamic(task);
         const auto& row=required(r,policy);const auto& f=required(row,"final");
-        double score=required(f,"score").get<double>();return Json(Object{{"score",num(score)},{"arrived",required(f,"admitted")},{"treated",required(f,"admitted")},{"total",required(f,"total")},{"fallbacks",required(f,"fallbacks")},{"solves",required(f,"replans")},{"trips",required(f,"completed_trips")}});
+        double score=required(f,"score").get<double>();Object metrics{{"score",num(score)},{"arrived",required(f,"admitted")},{"treated",required(f,"admitted")},{"total",required(f,"total")},{"fallbacks",required(f,"fallbacks")},{"solves",required(f,"replans")},{"trips",required(f,"completed_trips")}};
+        if(row.contains("rl")){const auto& rl=required(row,"rl");for(auto key:{"training_episodes","training_decisions","learned_states","unseen_state_dispatches"})metrics[key]=required(rl,key);}
+        return Json(std::move(metrics));
     }
     task.get<Object>()["method"]=Json(policy);auto r=runScenario(task);
     auto& results=required(r,"results");if(!results.contains(policy))throw std::runtime_error("Static policy failed");
