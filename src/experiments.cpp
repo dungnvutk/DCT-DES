@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cmath>
 #include <limits>
+#include <iterator>
 #include <map>
 #include <numeric>
 #include <thread>
@@ -27,7 +28,7 @@ std::vector<int> sweep(const Json& spec,const char* key,int fallback,int min,int
 }
 std::vector<std::string> selectedPolicies(const Json& spec,const std::string& mode){
     bool legacy=mode!="research",stat=mode=="legacy_static";
-    if(!spec.contains("policies"))return stat?std::vector<std::string>(Methods.begin(),Methods.end()):legacy?std::vector<std::string>{"Greedy Survival","Advanced DCT","Immediate-first","Reinforcement Learning","Adaptive Rollout"}:std::vector<std::string>{"Greedy Survival","Immediate-first","Batch MILP","Adaptive Rollout"};
+    if(!spec.contains("policies"))return stat?std::vector<std::string>(Methods.begin(),Methods.end()):legacy?std::vector<std::string>{"Greedy Survival","Advanced DCT","Immediate-first","Reinforcement Learning","Adaptive Rollout"}:std::vector<std::string>(std::begin(comparisonPolicies),std::end(comparisonPolicies));
     std::vector<std::string> out;
     for(auto& p:array(required(spec,"policies"))){auto name=string(p);
         if(stat?std::find(Methods.begin(),Methods.end(),name)==Methods.end():legacy?(name!="Greedy Survival"&&name!="Advanced DCT"&&name!="Immediate-first"&&name!="Reinforcement Learning"&&name!="Adaptive Rollout"):!validPolicy(name))throw std::runtime_error("Policy unavailable in selected experiment mode");

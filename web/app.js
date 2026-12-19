@@ -467,23 +467,24 @@ $("ambulanceCapacity").addEventListener("change",()=>{
   if(project){project.ambulance_capacity=n;dirty=true;}
   status("Ambulance Capacity set to "+n+". Dynamic and Research use it; static methods remain single-patient.");
 });
-function cdfPlot(container, entries, title){
+function cdfPlot(container, entries, title, axis="Survival probability at hospital arrival"){
   container.replaceChildren();
-  const n=entries[0]?.[1].length ?? 0;
-  const heading=document.createElement("h3");heading.textContent=title+" (n = "+n+" per method)";container.append(heading);
-  if(!n)return;
-  const colors=["#0072b2","#d55e00","#00865e","#995192","#967000"];
+  const counts=entries.map(([,values])=>values.length);
+  const heading=document.createElement("h3");heading.textContent=title+(counts.length&&counts.every(n=>n===counts[0])?" (n = "+counts[0]+" per method)":"");container.append(heading);
+  if(!counts.some(n=>n>0))return;
+  const colors=["#0072b2","#d55e00","#00865e","#995192","#967000","#a83258","#455c8c"];
   const chart=svg("svg",{viewBox:"0 0 760 420",role:"img","aria-label":title});
   const x=p=>60+640*p,y=p=>355-310*p;
   function label(a,b,t){const node=svg("text",{x:a,y:b,"font-size":13,fill:"#193a42"});node.textContent=t;chart.append(node);}
   for(let i=0;i<=5;i++){let p=i/5;chart.append(svg("line",{x1:x(p),x2:x(p),y1:y(0),y2:y(1),stroke:"#dbe3e5"}));chart.append(svg("line",{x1:x(0),x2:x(1),y1:y(p),y2:y(p),stroke:"#dbe3e5"}));label(x(p)-12,375,Math.round(p*100)+"%");label(15,y(p)+4,Math.round(p*100)+"%");}
   entries.forEach(([name,values],i)=>{
+    const n=values.length;if(!n)return;
     const sorted=values.slice().sort((a,b)=>a-b);let prev=0;const pts=[[x(0),y(0)]];
     sorted.forEach((p,j)=>{pts.push([x(p),y(prev)]);prev=(j+1)/n;pts.push([x(p),y(prev)]);});pts.push([x(1),y(1)]);
     chart.append(svg("polyline",{points:pts.map(p=>p.join(",")).join(" "),fill:"none",stroke:colors[i%colors.length],"stroke-width":3,"stroke-dasharray":i%2?"8 4":""}));
-    const legend=document.createElement("p");legend.style.color=colors[i%colors.length];legend.textContent=name;container.append(legend);
+    const legend=document.createElement("p");legend.style.color=colors[i%colors.length];legend.textContent=name+(counts.every(k=>k===n)?"":" (n = "+n+")");container.append(legend);
   });
-  label(230,403,"Survival probability at hospital arrival");
+  label(200,403,axis);
   label(60,27,"Cumulative percentage of patients");
   container.append(chart);
 }
@@ -721,6 +722,8 @@ $("patientExport").addEventListener("click",()=>download(new XMLSerializer().ser
 const researchFields={rSeed:"seed",rSpeed:"speed_kmh",rSpeedCv:"speed_cv",rServiceCv:"service_cv",rPatientCv:"patient_cv",rStochasticCv:"stochastic_cv",rLoad:"loading_minutes",rUnload:"unloading_minutes",rBatchWait:"batch_wait_minutes",rTriage:"triage_minutes",rTreatment:"treatment_minutes",rRecovery:"recovery_minutes",rRpm:"rpm",rEta:"weibull_eta_case",rFailure:"failures_per_ambulance_hour",rRepair:"repair_minutes",rDiscovery:"discoveries_per_hour",rImmediate:"discovery_immediate",rDelayed:"discovery_delayed",rSolverLimit:"solver_time_limit_seconds",rSolverGap:"solver_mip_gap",rLookahead:"lookahead_minutes",rLookaheadTrips:"lookahead_trips",rLookaheadChoices:"lookahead_choices_per_vehicle",rRlEpisodes:"rl_training_episodes",rRlSeed:"rl_seed",rRolloutTrials:"rollout_trials",rRolloutBudget:"rollout_work_budget"};
 const researchDefaults={seed:1,speed_kmh:35,speed_cv:0,service_cv:0,patient_cv:0,stochastic_cv:.35,loading_minutes:2,unloading_minutes:2,batch_wait_minutes:0,triage_minutes:2,treatment_minutes:30,recovery_minutes:60,rpm:8,weibull_eta_case:0,failures_per_ambulance_hour:0,repair_minutes:20,discoveries_per_hour:0,discovery_immediate:1,discovery_delayed:1,patient_model:"dct",hospital_resources:true,road_speeds:{},patient_overrides:[],solver_time_limit_seconds:2,solver_mip_gap:.01,lookahead_minutes:60,lookahead_trips:4,lookahead_choices_per_vehicle:4,rl_training_episodes:30,rl_seed:0,rollout_trials:8,rollout_work_budget:200000,use_latent_patient_state_for_dispatch:false};
 let experimentJobId=null;
+const researchComparisonDefaults=["Greedy Survival","Batch MILP","Advanced DCT (Lookahead)","Adaptive Rollout","Reinforcement Learning"];
+let researchComparisonResult=null;
 let researchResult=null,researchProject=null,researchPage=0,researchTick=null,researchBusy=false,trackedAmbulance=0,experimentResult=null,placementResult=null,gpsResult=null;
 const fmt=(x,d=2)=>typeof x==="number"?x.toFixed(d):"—";
 function rowOf(body,values){const r=body.insertRow();for(const value of values)r.insertCell().textContent=value??"—";return r;}
@@ -738,7 +741,12 @@ function initResearch(){
   const body=$("rHospitals").tBodies[0];body.replaceChildren();
   project.hospitals.forEach((h,i)=>{const r=rowOf(body,[i+1,h.capacity]);for(const [key,val] of [["medical_teams",h.medical_teams??Math.max(1,h.capacity)],["operating_rooms",h.operating_rooms??h.medical_teams??Math.max(1,h.capacity)]]){
     const a=document.createElement("input");a.type="number";a.min=0;a.max=1000;a.step=1;a.required=true;a.value=val;a.dataset.key=key;r.insertCell().append(a);}});
-  $("rResult").hidden=true;$("rStatus").textContent="Configure the research assumptions and run.";
+  $("rResult").hidden=true;$("rComparison").hidden=true;researchComparisonResult=null;
+  const options=$("rComparisonPolicies");options.replaceChildren();
+  for(const p of [...researchComparisonDefaults,"Immediate-first","Earliest Arrival"]){
+    const l=document.createElement("label"),c=document.createElement("input");l.className="inline-check";c.type="checkbox";c.value=p;c.checked=researchComparisonDefaults.includes(p);l.append(c,document.createTextNode(p));options.append(l);
+  }
+  $("rStatus").textContent="Configure the research assumptions and run or compare policies.";
 }
 $("rAddOverride").addEventListener("click",()=>{try{
   const total=project.ccps.reduce((n,s)=>n+s.immediate+s.delayed,0),id=$("rOverrideId").valueAsNumber;
@@ -768,17 +776,50 @@ $("closeResearch").addEventListener("click",()=>{if(!researchBusy)$("researchDia
 $("researchDialog").addEventListener("close",stopResearch);
 $("rSave").addEventListener("click",()=>{try{saveResearch();}catch(e){$("rStatus").textContent=e.message;}});
 $("researchForm").addEventListener("submit",async e=>{e.preventDefault();if(researchBusy)return;
-  try{saveResearch();stopResearch();researchBusy=true;$("rRun").disabled=$("rSave").disabled=$("closeResearch").disabled=true;$("rStatus").textContent="Running research simulation…";$("rResult").hidden=true;
+  try{saveResearch();stopResearch();researchBusy=true;$("rRun").disabled=$("rCompare").disabled=$("rSave").disabled=$("closeResearch").disabled=true;$("rStatus").textContent="Running research simulation…";$("rResult").hidden=true;$("rComparison").hidden=true;
     researchProject=JSON.parse(JSON.stringify(researchInput()));researchResult=await api("/api/research",{...researchProject,policy:project.research_policy,playback:$("rPlayback").checked});
     trackedAmbulance=0;researchPage=0;$("rFilter").value="";renderResearch();$("rStatus").textContent="Complete. Scoring at "+researchResult.scoring+".";
-  }catch(err){$("rStatus").textContent=err.message;}finally{researchBusy=false;$("rRun").disabled=$("rSave").disabled=$("closeResearch").disabled=false;}
+  }catch(err){$("rStatus").textContent=err.message;}finally{researchBusy=false;$("rRun").disabled=$("rCompare").disabled=$("rSave").disabled=$("closeResearch").disabled=false;}
 });
+$("rCompare").addEventListener("click",async()=>{
+  if(researchBusy)return;
+  try{
+    const comparison_policies=[...$("rComparisonPolicies").querySelectorAll("input:checked")].map(c=>c.value);
+    if(comparison_policies.length<2)throw new Error("Select at least two comparison methods.");
+    saveResearch();stopResearch();researchBusy=true;
+    $("rRun").disabled=$("rCompare").disabled=$("rSave").disabled=$("closeResearch").disabled=true;
+    $("rResult").hidden=true;$("rComparison").hidden=true;
+    $("rStatus").textContent="Comparing "+comparison_policies.length+" Research policies (including training when RL is selected)…";
+    researchComparisonResult=await api("/api/research-compare",{...researchInput(),comparison_policies});
+    renderResearchComparison();
+    const r=researchComparisonResult;
+    $("rStatus").textContent="Comparison complete: "+(r.results.length-r.failed)+"/"+r.results.length+" successful runs.";
+  }catch(err){$("rStatus").textContent=err.message;}
+  finally{researchBusy=false;$("rRun").disabled=$("rCompare").disabled=$("rSave").disabled=$("closeResearch").disabled=false;}
+});
+function renderResearchComparison(){
+  const r=researchComparisonResult;const body=$("rComparisonTable").tBodies[0];body.replaceChildren();
+  $("rComparisonInfo").textContent="Seed "+r.seed+" · Horizon "+r.horizon+" min · Scoring at "+r.scoring+(r.baseline?" · Difference versus "+r.baseline:"");
+  for(const row of r.results){
+    const m=row.metrics??{};
+    rowOf(body,[row.policy,fmt(m.score,3),fmt(row.score_difference,3),m.total==null?"—":m.arrived+" / "+m.total,m.treated,fmt(m.total_seconds,4),
+      row.rl?fmt(m.training_seconds,4):"—",row.rl?.training_episodes,row.rl?.learned_states,row.error??(row.rl?.budget_limited?"Training budget reached":"Complete")]);
+  }
+  cdfPlot($("rComparisonCdf"),r.results.filter(row=>row.metrics).map(row=>[row.policy,row.probabilities]),
+    "Research survival CDF — not scored by horizon = 0%","Survival probability at "+r.scoring);
+  $("rComparison").hidden=false;
+}
+$("rComparisonCsv").addEventListener("click",()=>{const r=researchComparisonResult;if(!r)return;
+  exportRows(r.results.map(row=>({policy:row.policy,seed:r.seed,horizon:r.horizon,scoring:r.scoring,baseline:r.baseline,
+    score_difference:row.score_difference,...row.metrics,...(row.rl?{rl_training_episodes:row.rl.training_episodes,rl_learned_states:row.rl.learned_states,rl_budget_limited:row.rl.budget_limited}:{}),error:row.error})),"research_policy_comparison.csv");
+});
+$("rComparisonJson").addEventListener("click",()=>{if(researchComparisonResult)download(JSON.stringify(researchComparisonResult,null,2),"application/json","research_policy_comparison.json");});
 function renderResearch(){
   const m=researchResult.metrics;$("rResult").hidden=false;
-  metricsCards("rMetrics",[["Expected survivors",fmt(m.score)],["Immediate / delayed score",fmt(m.immediate_score)+" / "+fmt(m.delayed_score)],["Arrived / total",m.arrived+" / "+m.total],["Treated",m.treated],["Mean / max evacuation (min)",fmt(m.mean_evacuation)+" / "+fmt(m.max_evacuation)],["Mean pickup wait (min)",fmt(m.mean_pickup_wait)],["Mean treatment wait (min)",fmt(m.mean_treatment_wait)],["Ambulance utilization",fmt(m.vehicle_utilization*100,1)+"%"],["Hospital bed utilization",m.hospital_utilization==null?"—":fmt(m.hospital_utilization*100,1)+"%"],["Trips",m.trips],["Rescue transfers",m.transfers??0],["Patient deteriorations",m.deteriorations??0],["Fleet / CCPs",m.ambulances+" / "+m.ccps],["Distance / empty (km)",fmt(m.distance_km)+" / "+fmt(m.empty_km)],["MILP solves / fallbacks",m.solves+" / "+m.fallbacks],["Engine runtime (s)",fmt(m.seconds,3)]]);
+  metricsCards("rMetrics",[["Expected survivors",fmt(m.score)],["Immediate / delayed score",fmt(m.immediate_score)+" / "+fmt(m.delayed_score)],["Arrived / total",m.arrived+" / "+m.total],["Treated",m.treated],["Mean / max evacuation (min)",fmt(m.mean_evacuation)+" / "+fmt(m.max_evacuation)],["Mean pickup wait (min)",fmt(m.mean_pickup_wait)],["Mean treatment wait (min)",fmt(m.mean_treatment_wait)],["Ambulance utilization",fmt(m.vehicle_utilization*100,1)+"%"],["Hospital bed utilization",m.hospital_utilization==null?"—":fmt(m.hospital_utilization*100,1)+"%"],["Trips",m.trips],["Rescue transfers",m.transfers??0],["Patient deteriorations",m.deteriorations??0],["Fleet / CCPs",m.ambulances+" / "+m.ccps],["Distance / empty (km)",fmt(m.distance_km)+" / "+fmt(m.empty_km)],["MILP solves / fallbacks",m.solves+" / "+m.fallbacks],["Total runtime (s, incl. training)",fmt(m.total_seconds??m.seconds,3)]]);
   showDiagnostics("rSolverPanel","rSolverTable",researchResult.solver_diagnostics??[]);showRollouts("r",researchResult.rollout_diagnostics??[]);if(researchResult.policy==="Adaptive Rollout") $("rMetrics").append(Object.assign(document.createElement("p"),{textContent:"Rollout: "+m.rollout_rounds+" searches; "+m.rollout_fallbacks+" greedy fallbacks; "+fmt(m.rollout_seconds,3)+" seconds planning."}));if(researchResult.rl) $("rMetrics").append(Object.assign(document.createElement("p"),{textContent:"RL: "+researchResult.rl.training_episodes+" episodes; "+researchResult.rl.learned_states+" learned states; "+researchResult.rl.unseen_state_dispatches+" unseen dispatches."}));
   $("rIncidentLog").textContent=researchResult.log.map(e=>`${fmt(e.minute,2)} min: ${e.event}`).join("\n");
-  cdfPlot($("rCdf"),[[researchResult.policy,researchResult.probabilities]],"Research patient survival CDF");
+  cdfPlot($("rCdf"),[[researchResult.policy,researchResult.probabilities]],"Research patient survival CDF","Survival probability at "+researchResult.scoring);
   $("rPlaybackPanel").hidden=!researchResult.frames.length;
   $("rTimeline").max=Math.max(0,researchResult.frames.length-1);$("rTimeline").value=0;if(researchResult.frames.length)renderResearchFrame(0);
   const body=$("rVehicleTable").tBodies[0];body.replaceChildren();for(const v of researchResult.ambulances){const row=rowOf(body,[v.id,v.trips,fmt(v.distance_km),fmt(v.empty_km),fmt(v.utilization*100,1)+"%"]);row.addEventListener("click",()=>{trackedAmbulance=v.id;$("rVehicleTrips").textContent=researchResult.trips.filter(t=>t.ambulance===v.id).map(t=>`A${v.id} · CCP ${t.ccp} → H${t.hospital} · P${t.patients.join(", P")} · ${fmt(t.dispatch,1)}–${fmt(t.arrival,1)} min`).join("\n")||"No completed trips";renderResearchFrame(Number($("rTimeline").value));});}
@@ -815,7 +856,7 @@ $("rTripCsv").addEventListener("click",()=>exportRows(researchResult.trips,"rese
 const experimentPolicies={research:["Greedy Survival","Immediate-first","Earliest Arrival","Batch MILP","Advanced DCT (Lookahead)","Reinforcement Learning","Adaptive Rollout"],legacy_dynamic:["Greedy Survival","Advanced DCT","Immediate-first","Reinforcement Learning","Adaptive Rollout"],legacy_static:methods};
 function initExperimentPolicies(){
   const mode=$("eMode").value,el=$("ePolicies");el.replaceChildren();
-  for(const p of experimentPolicies[mode]){const l=document.createElement("label"),c=document.createElement("input");l.className="inline-check";c.type="checkbox";c.value=p;c.checked=mode!=="research"||["Greedy Survival","Immediate-first","Batch MILP","Adaptive Rollout"].includes(p);l.append(c,document.createTextNode(p));el.append(l);}
+  for(const p of experimentPolicies[mode]){const l=document.createElement("label"),c=document.createElement("input");l.className="inline-check";c.type="checkbox";c.value=p;c.checked=mode!=="research"||researchComparisonDefaults.includes(p);l.append(c,document.createTextNode(p));el.append(l);}
   if(mode!=="research")$("eReps").value=1;
   $("eCaps").value=mode==="legacy_static"?"1":String(project.ambulance_capacity??1);
   updateExperimentCount();

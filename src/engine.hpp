@@ -100,6 +100,7 @@ Result optimize(const Inputs& inputs, bool immediateFirst);
 Json runScenario(const Json& scenario);
 void verifyPaper();
 Json runResearch(const Json& request);
+Json runResearchComparison(const Json& request);
 Json runExperiments(const Json& request);
 Json runExperimentsControlled(const Json& request,const std::function<void(int,int)>& progress,const std::function<bool()>& cancelled);
 Json startExperiment(const Json& request);

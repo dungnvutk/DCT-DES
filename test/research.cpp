@@ -199,6 +199,41 @@ void rolloutTest(){
     bool limited=false;for(auto& d:array(required(bounded,"rollout_diagnostics")))limited|=required(d,"budget_limited").get<bool>();
     check(limited,"Research rollout work budget never activated");
 }
+void comparisonTest(){
+    auto p=base();cfg(p)["rl_training_episodes"]=n(4);cfg(p)["seed"]=n(34);
+    cfg(p)["speed_cv"]=n(.15);cfg(p)["service_cv"]=n(.1);
+    cfg(p)["patient_model"]=Json("stochastic");
+    p.get<Object>()["events"]=parse(R"([{"kind":"discover","time":8,"id":1,"injury":3,"immediate":1,"delayed":1}])");
+    auto original=p;auto comparison=runResearchComparison(p);
+    check(p==original,"Comparison mutated the scenario");
+    check(val(comparison,"failed")==0&&val(comparison,"seed")==34&&string(required(comparison,"baseline"))=="Greedy Survival","Research comparison metadata incorrect");
+    const auto& rows=array(required(comparison,"results"));check(rows.size()==5,"Comparison missing a default policy");
+    std::set<std::string> names;
+    for(const auto& row:rows){
+        std::string name=string(required(row,"policy"));names.insert(name);const auto& m=metrics(row);
+        check(val(m,"total")==8&&val(m,"total_seconds")>=val(m,"training_seconds"),"Comparison seed, patients or timing inconsistent");
+        const auto& probs=array(required(row,"probabilities"));double sum=0;for(const auto& v:probs)sum+=v.get<double>();
+        check(probs.size()==8&&std::abs(sum-val(m,"score"))<1e-9,"Comparison survival CDF inconsistent");
+        check(std::abs(val(row,"score_difference")-(val(m,"score")-val(metrics(rows.front()),"score")))<1e-9,"Comparison paired score incorrect");
+        auto direct=p;direct.get<Object>()["policy"]=Json(name);direct.get<Object>()["playback"]=Json(false);
+        auto independently=runResearch(direct);check(required(independently,"probabilities")==required(row,"probabilities"),"Comparison did not match independent run");
+        if(name=="Reinforcement Learning"){
+            check(row.contains("rl")&&val(required(row,"rl"),"training_episodes")==4&&val(required(row,"rl"),"learned_states")>0,"Comparison RL did not train");
+            check(val(m,"training_seconds")>0&&val(m,"total_seconds")>=val(m,"seconds"),"Comparison runtime omitted training");
+        }else check(val(m,"training_seconds")==0,"Non-RL policy reported training cost");
+    }
+    check(names.contains("Greedy Survival")&&names.contains("Batch MILP")&&names.contains("Advanced DCT (Lookahead)")&&names.contains("Adaptive Rollout")&&names.contains("Reinforcement Learning"),"Comparison policy set incorrect");
+    p.get<Object>()["comparison_policies"]=parse(R"(["Adaptive Rollout","Reinforcement Learning"])");
+    auto subset=runResearchComparison(p);check(array(required(subset,"results")).size()==2&&string(required(subset,"baseline"))=="Adaptive Rollout","Custom comparison set failed");
+    for(auto invalid:{R"(["Reinforcement Learning"])",R"(["Greedy Survival","Bogus"])",R"(["Greedy Survival","Greedy Survival"])"}) {
+        p.get<Object>()["comparison_policies"]=parse(invalid);
+        bool rejected=false;try{runResearchComparison(p);}catch(const std::exception&){rejected=true;}check(rejected,"Invalid comparison policies accepted");
+    }
+    auto defaultExperiment=runExperiments(Json(Object{{"project",original},{"experiment",parse(R"({"repetitions":1,"workers":1,"trajectory_step":0})")}}));
+    check(val(defaultExperiment,"count")==5&&val(defaultExperiment,"failed")==0,"Default Research experiment did not run all comparison policies");
+    bool rlIncluded=false;for(auto& row:array(required(defaultExperiment,"runs")))if(string(required(row,"policy"))=="Reinforcement Learning"){rlIncluded=true;check(val(metrics(row),"training_episodes")==4,"Experiment lost RL diagnostics");}
+    check(rlIncluded,"RL missing from default Research experiments");
+}
 void researchTools(){
     auto p=base();cfg(p)["speed_cv"]=n(.2);auto spec=experiment(p);
     auto r=runExperiments(spec);check(val(r,"count")==12&&val(r,"failed")==0&&array(required(r,"summary")).size()==4,"Experiment sweep mismatch");
@@ -241,4 +276,4 @@ void researchTools(){
 
 }
 }
-int main(){try{routeTest();batchTest();incidentTest();disturbances();stochasticPatientTest();extendedIncidents();newPoliciesAndForecast();rolloutTest();researchTools();std::cout<<"Research batches, queues, all extended incidents, stochastic runs, experiments, placement and GPS validation passed.\n";}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{routeTest();batchTest();incidentTest();disturbances();stochasticPatientTest();extendedIncidents();newPoliciesAndForecast();rolloutTest();comparisonTest();researchTools();std::cout<<"Research batches, queues, all extended incidents, stochastic runs, experiments, placement and GPS validation passed.\n";}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
