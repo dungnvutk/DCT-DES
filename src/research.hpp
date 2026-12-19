@@ -16,6 +16,8 @@ inline std::string str(const Json& v,const char* key,const char* def){return v.c
 inline Json nullable(double x){return x<0?Json():num(x);}
 inline const Json& settings(const Json& v){static const Json empty(Object{});return v.contains("research")?obj(required(v,"research")):empty;}
 inline bool validPolicy(const std::string& s){return s=="Greedy Survival"||s=="Immediate-first"||s=="Earliest Arrival"||s=="Batch MILP"||s=="Advanced DCT (Lookahead)"||s=="Reinforcement Learning"||s=="Adaptive Rollout";}
+// Shared standard comparison set; alternative policies remain selectable.
+inline constexpr const char* comparisonPolicies[]={"Greedy Survival","Batch MILP","Advanced DCT (Lookahead)","Adaptive Rollout","Reinforcement Learning"};
 inline constexpr const char* policies[]={"Greedy Survival","Immediate-first","Earliest Arrival","Batch MILP","Advanced DCT (Lookahead)","Reinforcement Learning","Adaptive Rollout"};
 
 struct RoadMap {

@@ -136,9 +136,16 @@
       <label>Scheduled incidents (JSON array; one-based IDs)<textarea id="rEvents" rows="4" spellcheck="false" placeholder='[{"kind":"capacity","time":30,"id":1,"beds_lost":2,"duration":45}]'>[]</textarea></label>
       <p class="note">IDs are one-based. New ambulances, CCPs and patients receive appended IDs when created. Add dependent incidents at later minutes. Click a road or new CCP position on the Research playback map.</p>
     </details>
-    <div class="toolbar"><button id="rSave" type="button">Save settings</button><button class="primary" type="submit" id="rRun">Run research</button><label class="inline-check"><input id="rPlayback" type="checkbox" checked>Playback frames</label></div>
+    <div class="toolbar"><button id="rSave" type="button">Save settings</button><button class="primary" type="submit" id="rRun">Run research</button><button type="button" id="rCompare">Compare policies</button><label class="inline-check"><input id="rPlayback" type="checkbox" checked>Playback frames</label></div>
+      <details><summary>Comparison methods</summary><div id="rComparisonPolicies" class="toolbar"></div><p class="note">Runs the selected policies on the same scenario and seed without playback. RL includes its scenario training time.</p></details>
     </form>
     <p id="rStatus" role="status"></p>
+    <section id="rComparison" hidden>
+      <h3>Research policy comparison</h3><p id="rComparisonInfo"></p>
+      <div class="toolbar"><button type="button" id="rComparisonCsv">Export comparison CSV</button><button type="button" id="rComparisonJson">Export comparison JSON</button></div>
+      <div class="scroll"><table id="rComparisonTable"><thead><tr><th>Policy</th><th>Expected survivors</th><th>Score difference</th><th>Arrived / total</th><th>Treated</th><th>Runtime (s, incl. training)</th><th>RL training (s)</th><th>RL episodes</th><th>Learned states</th><th>Status</th></tr></thead><tbody></tbody></table></div>
+      <div id="rComparisonCdf"></div>
+    </section>
     <section id="rResult" hidden>
       <div class="research-metrics" id="rMetrics"></div>
       <div id="rPlaybackPanel"><svg id="researchMap" viewBox="0 0 1715 810" aria-label="Research playback map"></svg>

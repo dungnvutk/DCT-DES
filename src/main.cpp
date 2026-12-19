@@ -62,6 +62,7 @@ void serve(const std::filesystem::path& web,int port) {
     server.Post("/api/patient-model",api(dts::patientModels,port));
     server.Post("/api/dynamic",api(dts::runDynamic,port));
     server.Post("/api/research",api(dts::runResearch,port));
+    server.Post("/api/research-compare",api(dts::runResearchComparison,port));
     server.Post("/api/experiments",api(dts::runExperiments,port));
     server.Post("/api/experiment-start",api(dts::startExperiment,port));
     server.Post("/api/experiment-status",api(dts::experimentStatus,port));
@@ -86,6 +87,8 @@ int main(int argc,char** argv) {
             std::cout<<dts::runDynamic(dts::readJson(argv[2])).serialize()<<'\n';
         else if (argc==3 && std::string(argv[1])=="--research")
             std::cout<<dts::runResearch(dts::readJson(argv[2])).serialize()<<'\n';
+        else if (argc==3 && std::string(argv[1])=="--research-compare")
+            std::cout<<dts::runResearchComparison(dts::readJson(argv[2])).serialize()<<'\n';
         else if (argc==3 && std::string(argv[1])=="--experiment")
             std::cout<<dts::runExperiments(dts::readJson(argv[2])).serialize()<<'\n';
         else if (argc==3 && std::string(argv[1])=="--placement")
@@ -101,7 +104,7 @@ int main(int argc,char** argv) {
             if (port<1024||port>65535) throw std::runtime_error("Port must be between 1024 and 65535.");
             serve(web,port);
         } else {
-            std::cerr<<"Usage: digital_twin [--serve [web-directory [port]] | --map input.geojson|input.xml | --run scenario.dts | --dynamic scenario.json | --research scenario.json | --experiment request.json | --placement request.json | --gps-validation request.json | --verify-paper]\n";
+            std::cerr<<"Usage: digital_twin [--serve [web-directory [port]] | --map input.geojson|input.xml | --run scenario.dts | --dynamic scenario.json | --research scenario.json | --research-compare scenario.json | --experiment request.json | --placement request.json | --gps-validation request.json | --verify-paper]\n";
             return 2;
         }
     } catch (const std::exception& error) {

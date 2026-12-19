@@ -787,9 +787,18 @@ struct Engine {
 };
 }
 Json runResearch(const Json& task){
+    auto started=Clock::now();
     bool frames=research::flag(task,"playback",false),details=research::flag(task,"details",true);
     auto name=research::str(task,"policy",research::str(task,"research_policy","Greedy Survival").c_str());
-    if(name!="Reinforcement Learning")return Engine(task,frames,details).run();
+    // Include model/routing construction, and (for RL) all training, in
+    // end-to-end runtime. The existing "seconds" remains evaluation-only.
+    auto timed=[&](Json result,double training){
+        auto& m=result.get<Object>().at("metrics").get<Object>();
+        m["training_seconds"]=research::num(training);
+        m["total_seconds"]=research::num(std::chrono::duration<double>(Clock::now()-started).count());
+        return result;
+    };
+    if(name!="Reinforcement Learning")return timed(Engine(task,frames,details).run(),0.);
     const auto& cfg=research::settings(task);
     dts::policy::RuleLearner learner(research::whole(cfg,"rl_training_episodes",30,1,200),research::whole(cfg,"rl_seed",0,0,2147483647));
     auto nominal=task;auto& o=nominal.get<Object>();o["events"]=Json(Array{});o["research_events"]=Json(Array{});o["series_step"]=Json(0.);
@@ -802,6 +811,48 @@ Json runResearch(const Json& task){
         if(learner.trace.empty())break;
     }
     learner.training=false;learner.trace.clear();
-    return Engine(task,frames,details,&learner).run();
+    double training=std::chrono::duration<double>(Clock::now()-started).count();
+    return timed(Engine(task,frames,details,&learner).run(),training);
+}
+
+Json runResearchComparison(const Json& task){
+    research::obj(task);
+    std::vector<std::string> names;
+    if(task.contains("comparison_policies")){
+        for(const auto& entry:array(required(task,"comparison_policies"))){
+            auto name=string(entry);
+            if(!research::validPolicy(name))throw std::runtime_error("Unknown comparison policy: "+name);
+            if(std::find(names.begin(),names.end(),name)!=names.end())throw std::runtime_error("Duplicate comparison policy: "+name);
+            names.push_back(std::move(name));
+        }
+    }else for(auto name:research::comparisonPolicies)names.emplace_back(name);
+    if(names.size()<2||names.size()>7)throw std::runtime_error("Compare 2–7 Research policies");
+    auto project=task;auto& o=project.get<Object>();
+    o.erase("comparison_policies");
+    o["playback"]=Json(false);o["details"]=Json(false);o["series_step"]=research::num(0);
+    const auto& cfg=research::settings(project);
+    int seed=research::whole(cfg,"seed",1,0,2147483647);
+    bool resources=research::flag(cfg,"hospital_resources",true);
+    int horizon=research::whole(project,"horizon",240,1,1440);
+    Array rows;int failures=0;std::optional<double> baseline;std::string baselineName;
+    for(const auto& name:names){
+        // A fresh engine for every policy. Never reuse mutated patients,
+        // reservations, incidents or random-number streams between runs.
+        o["policy"]=Json(name);
+        Object row{{"policy",Json(name)},{"error",Json()}};
+        try{
+            auto result=runResearch(project);auto& r=result.get<Object>();
+            row["metrics"].swap(r.at("metrics"));row["probabilities"].swap(r.at("probabilities"));
+            if(r.contains("rl"))row["rl"].swap(r.at("rl"));
+            double score=required(row.at("metrics"),"score").get<double>();
+            if(!baseline||name=="Greedy Survival"){baseline=score;baselineName=name;}
+        }catch(const std::exception& e){row["error"]=Json(std::string(e.what()));++failures;}
+        rows.emplace_back(std::move(row));
+    }
+    if(baseline)for(auto& row:rows)if(row.contains("metrics"))
+        row.get<Object>()["score_difference"]=research::num(required(required(row,"metrics"),"score").get<double>()-*baseline);
+    return Json(Object{{"seed",research::num(seed)},{"horizon",research::num(horizon)},
+        {"scoring",Json(resources?"treatment initiation":"hospital handover")},
+        {"baseline",baseline?Json(baselineName):Json()},{"failed",research::num(failures)},{"results",Json(std::move(rows))}});
 }
 }

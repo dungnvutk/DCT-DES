@@ -152,7 +152,7 @@ Set these in the Dynamic optimization panel (top-level JSON) or Research optimiz
 
 This is an approximate nominal optimization, not a proof of optimality or a guarantee of higher realized survival under uncertain incidents. Research's mean-time, currently-idle-fleet lookahead and joint calendar are approximations, especially with stochastic travel, queue changes or batch-fill waiting. Published Static benchmark methods are unchanged.
 
-**Reproducible synthetic comparison** (optional, standard-library Python): `python test/rollout_benchmark.py path/to/digital_twin --csv rollout_results.csv`. The script runs identical inputs and incident schedules for each policy, with 12 heterogeneous small grid scenarios (four containing deterministic disruptions) and a 144-patient Dynamic grid. Research additionally uses constrained reusable hospital resources and stochastic travel in six cases. The MILP solve limit is 0.25 s in these comparisons.
+**Reproducible synthetic comparison** (optional, standard-library Python): `python test/rollout_benchmark.py path/to/digital_twin --csv rollout_results.csv`. The script runs identical inputs and incident schedules for each policy, with 12 heterogeneous small grid scenarios (four containing deterministic disruptions) and a 144-patient Dynamic grid. Research additionally uses constrained reusable hospital resources and stochastic travel in six cases. The MILP solve limit is 0.25 s in these comparisons (override both engines via `--dct-limit`). Training time is included in RL end-to-end runtime.
 
 | Dynamic (13 cases) | Mean expected survivors | Median end-to-end runtime |
 |---|---:|---:|
@@ -164,12 +164,13 @@ This is an approximate nominal optimization, not a proof of optimality or a guar
 
 | Research (12 cases) | Mean expected survivors | Median end-to-end runtime |
 |---|---:|---:|
-| Greedy Survival | 13.6193 | 0.0042 s |
-| Batch MILP | 12.8621 | 0.0248 s |
-| Advanced DCT (Lookahead) | 12.5086 | 0.0244 s |
-| Adaptive Rollout | 13.9095 | 0.0082 s |
+| Greedy Survival | 13.6193 | 0.0047 s |
+| Batch MILP | 12.8621 | 0.0238 s |
+| Advanced DCT (Lookahead) | 12.5086 | 0.0253 s |
+| Adaptive Rollout | 13.9095 | 0.0098 s |
+| Reinforcement Learning | 13.6353 | 0.0239 s |
 
-Example run on one Linux machine (C++20, -O2, HiGHS 1.13.1; process startup and JSON I/O included). Dynamic Rollout beat/tied/lost against Greedy Survival in 10/1/2 cases and against Advanced DCT in 6/1/6. Research Rollout beat/tied/lost against Greedy Survival in 7/0/5 and against Lookahead in 10/0/2. These fixed synthetic cases are development tests, not independent operational validation, and speed depends on hardware, map and solver settings.
+Example run on one Linux machine (C++20, -O2, HiGHS 1.13.1; process startup and JSON I/O included). Dynamic Rollout beat/tied/lost against Greedy Survival in 10/1/2 cases and against Advanced DCT in 6/1/6. Research Rollout beat/tied/lost against Greedy Survival in 7/0/5 against Lookahead in 10/0/2, and against Reinforcement Learning in 7/0/5. Research runtimes were remeasured with RL included (default 30 training episodes). These fixed synthetic cases are development tests, not independent operational validation, and speed depends on hardware, map and solver settings.
 
 ### Controls and incidents
 
@@ -255,6 +256,12 @@ Research offers seven policies:
 
 Research optimizer settings include `solver_time_limit_seconds` (2 by default), `solver_mip_gap` (0.01), `lookahead_minutes` (60), `lookahead_trips` (4), `lookahead_choices_per_vehicle` (4), `rl_training_episodes` (30), and `rl_seed` (0). Adaptive Rollout uses the additional settings and diagnostics described above. The shared rule learner and rollout priority rules live in `src/policy.hpp`; the published static formulation remains separate. Research and Dynamic have different resource/scoring semantics, so cross-engine score comparisons still require explicit harmonization.
 
+**Compare policies in Research.** Click **Compare policies** next to **Run research** to run a summary-only comparison of the same scenario. By default it includes Greedy Survival, Batch MILP, Advanced DCT (Lookahead), Adaptive Rollout and Reinforcement Learning; choose 2–7 methods under **Comparison methods**. It uses the same map, assumptions, event schedule, horizon and seed, constructing a fresh engine for each policy. Compare expected survivors, difference from Greedy Survival (or first successful selected policy), arrived/treated counts, survival CDF and total runtime. The CDF reflects the selected scoring endpoint (treatment initiation or hospital handover); patients not scored by the horizon contribute zero. RL diagnostics show actual completed episodes, learned states, training budget status and training runtime. Export CSV for summary metrics and full JSON for probabilities and training diagnostics. Failures are displayed separately, not treated as zero outcomes. For individual playback use **Run research**.
+
+The existing scenario-trained, tabular Monte Carlo RL policy is reused; it learns which of three feasible dispatch rules to apply on nominal training episodes, rather than training a deep neural network or optimizing unconstrained patient assignments. Scheduled/random future disruptions are excluded from training. This is a scenario-specific baseline, not an independent out-of-sample training protocol or a guarantee of superior survival. The evaluation seed and configured training seed/episodes are retained across the comparison.
+
+`metrics.total_seconds` includes initialization, training (for RL), and evaluation; `metrics.training_seconds` is zero for non-RL policies and reports the training phase for RL. The pre-existing `metrics.seconds` remains evaluation-loop runtime and should not be used alone to compare RL against non-learning methods. The same five policies are preselected in **Experiment** by default; other policies remain available.
+
 ### 2. Hospital discrete-event resources
 
 Check **Hospital resources** to enable triage, a priority waiting queue (immediate first, arrival time and patient ID as ties), treatment, recovery and bed release. Each treatment occupies a bed and a medical team; immediate patients also require an operating-room slot in this simplified model. Teams and operating rooms are released when treatment completes, beds after recovery. Temporary bed-capacity reductions do not interrupt existing treatment; new treatment starts only when capacity is available. The scoring timestamp is **treatment initiation** (patients not started by the horizon score zero). If resource mode is off, fixed cumulative admissions capacity is used and scoring occurs at hospital handover (after unloading). Queue prediction at dispatch uses a cached deterministic resource calendar with estimated team/OR release, bed occupancy/recovery, known arrivals, reservations, and triage priority. It uses expected service times instead of hidden sampled future completion times, and is not a forecast of future incidents. Multi-patient and lookahead queue predictions remain approximate.
@@ -318,12 +325,13 @@ All research computation runs in C++20. The web UI uses local JSON endpoints. Fo
 
 ```bash
 ./build/digital_twin --research scenario.json
+./build/digital_twin --research-compare scenario.json
 ./build/digital_twin --experiment experiment_request.json
 ./build/digital_twin --placement placement_request.json
 ./build/digital_twin --gps-validation traces_request.json
 ```
 
-A research scenario uses normal project fields and optional `research`, `events`, `policy`, `playback`, `details` and `series_step`. Experiment/placement/GPS requests wrap a scenario as `project` and respective configuration as `experiment`, `placement` or `traces`. Saved projects use `research_events` and `research_policy`, which the Research CLI also accepts. An explicit request `events` / `policy` value takes precedence. Open [examples/research_demo.dts](examples/research_demo.dts) from the browser **Open project** menu for a synthetic starter scenario. See [test/research.cpp](test/research.cpp) for executable examples and regression checks.
+A research scenario uses normal project fields and optional `research`, `events`, `policy`, `playback`, `details` and `series_step`. The `--research-compare` command and `POST /api/research-compare` accept a scenario with optional `comparison_policies` array (2–7 distinct Research policy names); they return ordered summary rows with probabilities, metrics, and RL diagnostics, excluding playback/tracking. Experiment/placement/GPS requests wrap a scenario as `project` and respective configuration as `experiment`, `placement` or `traces`. Saved projects use `research_events` and `research_policy`, which the Research CLI also accepts. An explicit request `events` / `policy` value takes precedence. Open [examples/research_demo.dts](examples/research_demo.dts) from the browser **Open project** menu for a synthetic starter scenario. See [test/research.cpp](test/research.cpp) for executable examples and regression checks.
 
 ## Source structure
 

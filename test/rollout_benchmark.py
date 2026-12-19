@@ -75,17 +75,22 @@ def main():
                     continue
                 policies = (["Greedy Survival", "Immediate-first", "Advanced DCT", "Reinforcement Learning", "Adaptive Rollout"]
                             if mode == "dynamic" else
-                            ["Greedy Survival", "Batch MILP", "Advanced DCT (Lookahead)", "Adaptive Rollout"])
+                            ["Greedy Survival", "Batch MILP", "Advanced DCT (Lookahead)", "Adaptive Rollout", "Reinforcement Learning"])
                 for name in policies:
                     request = dict(scenario, policy=name, summary_only=True, playback=False, details=False,
                                    dct_time_limit_seconds=args.dct_limit)
+                    if mode == "research":
+                        request["research"] = dict(request["research"], solver_time_limit_seconds=args.dct_limit)
                     task.write_text(json.dumps(request), encoding="utf-8")
                     start = time.perf_counter()
                     result = json.loads(subprocess.check_output([str(binary), "--" + mode, str(task)]))
                     seconds = time.perf_counter() - start
                     metric = result[name]["final"] if mode == "dynamic" else result["metrics"]
+                    rl = (result[name] if mode == "dynamic" else result).get("rl", {})
                     row = dict(case=case, mode=mode, policy=name, score=metric["score"],
-                               arrived=metric["admitted" if mode == "dynamic" else "arrived"], seconds=seconds)
+                               arrived=metric["admitted" if mode == "dynamic" else "arrived"], seconds=seconds,
+                               training_episodes=rl.get("training_episodes"), learned_states=rl.get("learned_states"),
+                               training_seconds=metric.get("training_seconds"))
                     rows.append(row)
                     print(f"{mode:8} {case:8} {name:24} {row['score']:8.4f} {row['arrived']:4.0f} {seconds:8.4f}s", flush=True)
     for mode in sorted(set(r["mode"] for r in rows)):
