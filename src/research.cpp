@@ -102,14 +102,17 @@ struct Engine {
     std::map<int,Json> overrides;
     std::priority_queue<Entry,std::vector<Entry>,std::greater<Entry>> queue;
     size_t order=0;size_t processed=0;
+    int rolloutTrials,rolloutBudget,rolloutRounds=0,rolloutFallbacks=0;double rolloutSeconds=0;
+    dts::policy::RolloutWork* rolloutWork=nullptr;
     int dispatchRounds=0,solves=0,fallbacks=0,communications=0,transfers=0,deteriorations=0;double solverSeconds=0;
-    Array snapshots,logs,tripLog,trajectory,solverDiagnostics;
+    Array snapshots,logs,tripLog,trajectory,solverDiagnostics,rolloutDiagnostics;
     Engine(const Json& task,bool playback,bool detail,dts::policy::RuleLearner* rl=nullptr):cfg(settings(task)),map(task),frames(playback),details(detail),
       patientRng(0),incidentRng(0),learner(rl){
         horizon=whole(task,"horizon",240,1,1440);seriesStep=whole(task,"series_step",0,0,1440);curve=whole(task,"curve",DefaultCurve,1,3);
         capacity=whole(task,"ambulance_capacity",1,1,1000);
         seed=whole(cfg,"seed",1,0,2147483647);patientRng.seed(seed);incidentRng.seed(uint64_t(seed)+0x9e3779b9u);
         policy=str(task,"policy",str(task,"research_policy","Greedy Survival").c_str());if(!validPolicy(policy))throw std::runtime_error("Unknown research policy");currentRule=dts::policy::ruleFor(policy);
+        rolloutTrials=whole(cfg,"rollout_trials",8,1,48);rolloutBudget=whole(cfg,"rollout_work_budget",200000,1000,10000000);
         resources=flag(cfg,"hospital_resources",true);useLatent=flag(cfg,"use_latent_patient_state_for_dispatch",false);
         solverLimit=real(cfg,"solver_time_limit_seconds",2,.001,120);solverGap=real(cfg,"solver_mip_gap",.01,0,1);
         lookaheadMinutes=whole(cfg,"lookahead_minutes",60,1,1440);lookaheadTrips=whole(cfg,"lookahead_trips",4,1,12);lookaheadChoices=whole(cfg,"lookahead_choices_per_vehicle",4,1,16);
@@ -298,12 +301,11 @@ struct Engine {
         normalize(f.beds,z.capacity());normalize(f.teams,z.teamCapacity());normalize(f.ors,z.orCapacity());
         return f;
     }
-    double estimatedStart(int h,int t,double arrival){
-        const auto& z=hospitals[h];if(z.shutdowns)return inf;if(!resources)return arrival;
-        if(z.capacity()==0||z.teamCapacity()==0||(t==0&&z.orCapacity()==0))return inf;
-        auto key=std::tuple{h,t,arrival};if(auto at=forecastCache.find(key);at!=forecastCache.end())return at->second;
-        auto at=forecasts.find(h);if(at==forecasts.end())at=forecasts.emplace(h,buildForecast(h)).first;
-        auto f=at->second;const int target=int(patients.size());f.demand.push_back({arrival+triage,t,target});
+    // Same nominal resource calendar for individual dispatch predictions
+    // and joint rollout evaluation. Callback returning true stops early.
+    template<class Visit> void walkForecast(Forecast f,Visit visit){
+        if(f.beds.empty()||f.teams.empty())return;
+        if(rolloutWork)rolloutWork->spend(f.demand.size()+f.beds.size()+f.teams.size()+f.ors.size());
         std::sort(f.demand.begin(),f.demand.end(),[](auto& a,auto& b){return std::tie(a.ready,a.triage,a.id)<std::tie(b.ready,b.triage,b.id);});
         std::multiset<double> beds(f.beds.begin(),f.beds.end()),teams(f.teams.begin(),f.teams.end()),ors(f.ors.begin(),f.ors.end());
         using Rank=std::pair<double,int>;std::array<std::priority_queue<Rank,std::vector<Rank>,std::greater<>>,2> waiting;
@@ -311,17 +313,26 @@ struct Engine {
         auto freeAt=[&](int kind){return std::max({*beds.begin(),*teams.begin(),kind==0?(ors.empty()?inf:*ors.begin()):now});};
         auto occupy=[](std::multiset<double>& slots,double until){slots.erase(slots.begin());slots.insert(until);};
         while(clock<=horizon){
+            if(rolloutWork)rolloutWork->spend();
             while(next<f.demand.size()&&f.demand[next].ready<=clock+tiny){auto& p=f.demand[next++];waiting[p.triage].emplace(p.ready,p.id);}
             int chosen=-1;for(int kind=0;kind<2;++kind)if(!waiting[kind].empty()&&freeAt(kind)<=clock+tiny){chosen=kind;break;}
             if(chosen>=0){auto [ready,id]=waiting[chosen].top();waiting[chosen].pop();
-                if(id==target){forecastCache.emplace(key,clock);return clock;}
+                if(visit(id,clock))return;
                 occupy(teams,clock+service);occupy(beds,clock+service+recovery);if(chosen==0)occupy(ors,clock+service);continue;
             }
             double jump=next<f.demand.size()?f.demand[next].ready:inf;
             for(int kind=0;kind<2;++kind)if(!waiting[kind].empty())jump=std::min(jump,freeAt(kind));
             if(!std::isfinite(jump))break;clock=std::max(clock+tiny,jump);
         }
-        forecastCache.emplace(key,inf);return inf;
+    }
+    double estimatedStart(int h,int t,double arrival){
+        const auto& z=hospitals[h];if(z.shutdowns)return inf;if(!resources)return arrival;
+        if(z.capacity()==0||z.teamCapacity()==0||(t==0&&z.orCapacity()==0))return inf;
+        auto key=std::tuple{h,t,arrival};if(auto at=forecastCache.find(key);at!=forecastCache.end())return at->second;
+        auto at=forecasts.find(h);if(at==forecasts.end())at=forecasts.emplace(h,buildForecast(h)).first;
+        auto f=at->second;const int target=int(patients.size());f.demand.push_back({arrival+triage,t,target});
+        double result=inf;walkForecast(std::move(f),[&](int id,double clock){if(id==target){result=clock;return true;}return false;});
+        forecastCache.emplace(key,result);return result;
     }
     bool lookahead()const{return policy=="Advanced DCT (Lookahead)";}
     bool optimizing()const{return policy=="Batch MILP"||lookahead();}
@@ -458,6 +469,86 @@ struct Engine {
         std::vector<Candidate> selected;for(size_t j=0;j<n;++j)if(x[j]>.5)selected.push_back(choices[j].trips.front());
         double seconds=std::chrono::duration<double>(Clock::now()-start).count();solverSeconds+=seconds;diagnostic["solver_seconds"]=num(seconds);solverDiagnostics.emplace_back(std::move(diagnostic));return selected;
     }
+    bool rollingSearch()const{return policy==dts::policy::RolloutName;}
+    struct RolloutPlan {std::vector<Candidate> first;double score=0;};
+    // Construct a complete nominal schedule for vehicles currently idle.
+    // Other vehicles' committed patients enter the shared resource calendar;
+    // their later trips are reconsidered once those vehicles become idle.
+    RolloutPlan rolloutPlan(int trial,const std::vector<std::vector<int>>& waiting,
+                            const std::map<int,Forecast>& initial,dts::policy::RolloutWork& work){
+        RolloutPlan plan;forecasts=initial;forecastCache.clear();
+        work.spend(patients.size()+vehicles.size());std::vector<bool> used(patients.size());
+        std::vector<int> remaining(hospitals.size());
+        for(int h=0;h<int(hospitals.size());++h)remaining[h]=std::max(0,hospitals[h].capacity()-hospitals[h].reserved-hospitals[h].arrived);
+        using Ready=std::tuple<double,int,Point>;
+        std::priority_queue<Ready,std::vector<Ready>,std::greater<>> ready;
+        std::vector<bool> first(vehicles.size(),true);
+        for(int i=0;i<int(vehicles.size());++i)if(vehicles[i].phase==Phase::Idle)ready.emplace(now,i,vehicles[i].position);
+        size_t decision=0;size_t left=0;for(auto& w:waiting)left+=w.size();
+        while(!ready.empty()&&left){
+            auto [t,i,pos]=ready.top();ready.pop();++decision;
+            std::optional<Candidate> chosen;double best=-1;
+            for(int site=0;site<int(sites.size());++site){
+                work.spend(1+waiting[site].size());
+                int count=0;for(int p:waiting[site])count+=!used[p];if(!count)continue;
+                const auto& a=map.route(pos,sites[site]);if(!a)continue;
+                for(int h=0;h<int(hospitals.size());++h){
+                    work.spend();auto& z=hospitals[h];if(z.shutdowns)continue;
+                    int limit=resources?capacity:std::min(capacity,remaining[h]);if(limit<=0)continue;
+                    const auto& b=map.route(sites[site],z.position);if(!b)continue;
+                    double arrival=t+std::max(tiny,a->travelMinutes)+std::max(tiny,loading)+std::max(tiny,b->travelMinutes)+std::max(tiny,unloading)
+                        +(std::min(count,limit)<capacity?batchWait:0);
+                    if(arrival>horizon)continue;
+                    std::array<double,2> eta{estimatedStart(h,0,arrival),estimatedStart(h,1,arrival)};
+                    std::vector<std::tuple<double,int,double,double>> rank;
+                    work.spend(waiting[site].size());
+                    for(int p:waiting[site])if(!used[p]){
+                        auto& q=patients[p];double at=eta[q.triage];if(at>horizon||!std::isfinite(at))continue;
+                        double pr=predictedProbability(q,at),later=trial?predictedProbability(q,std::min(double(horizon),at+std::max(1.,arrival-t))):pr;
+                        rank.emplace_back(-dts::policy::rolloutPatient(trial,q.triage,pr,later),p,pr,pr-later);
+                    }
+                    if(rank.empty())continue;
+                    int n=std::min<int>(rank.size(),limit);std::partial_sort(rank.begin(),rank.begin()+n,rank.end());
+                    Candidate c{i,site,h,{},0,arrival,0};double loss=0;
+                    for(int j=0;j<n;++j){auto [key,p,pr,l]=rank[j];c.ids.push_back(p);c.score+=pr;loss+=l;c.immediate+=patients[p].triage==0;}
+                    double merit=dts::policy::rolloutTrip(trial,c.score,loss,c.immediate,n,arrival-t,i,site,h,decision);
+                    if(!chosen||merit>best||(merit==best&&std::tie(c.arrival,c.site,c.hospital,c.ids)<std::tie(chosen->arrival,chosen->site,chosen->hospital,chosen->ids))){best=merit;chosen=std::move(c);}
+                }
+            }
+            if(!chosen)continue;
+            auto& c=*chosen;for(int id:c.ids){used[id]=true;--left;
+                if(resources)forecasts[c.hospital].demand.push_back({c.arrival+triage,patients[id].triage,id});
+            }
+            if(resources)forecastCache.clear();else{remaining[c.hospital]-=int(c.ids.size());plan.score+=c.score;}
+            if(first[i]){plan.first.push_back(c);first[i]=false;}
+            ready.emplace(c.arrival,i,hospitals[c.hospital].position);
+        }
+        // Joint resource-calendar evaluation includes previously committed
+        // patients, not just the new patients whose trips were constructed.
+        // This detects congestion and competition for treatment resources.
+        if(resources)for(auto& [h,f]:forecasts)walkForecast(f,[&](int id,double when){plan.score+=predictedProbability(patients[id],when);return false;});
+        return plan;
+    }
+    std::vector<Candidate> selectRollout(const std::vector<std::vector<int>>& waiting){
+        auto started=Clock::now();++rolloutRounds;
+        dts::policy::RolloutWork work(rolloutBudget);std::optional<RolloutPlan> best;
+        double baseline=0;int completed=0,selected=-1;bool limited=false;
+        invalidateForecast();rolloutWork=&work;
+        try{
+            std::map<int,Forecast> initial;
+            if(resources)for(int h=0;h<int(hospitals.size());++h){work.spend(patients.size());if(!hospitals[h].shutdowns)initial.emplace(h,buildForecast(h));}
+            for(int trial=0;trial<rolloutTrials;++trial){
+                auto p=rolloutPlan(trial,waiting,initial,work);++completed;
+                if(trial==0)baseline=p.score;
+                if(!best||p.score>best->score+1e-9||(std::abs(p.score-best->score)<=1e-9&&p.first.size()>best->first.size())){best=std::move(p);selected=trial;}
+            }
+        }catch(const dts::policy::RolloutLimit&){limited=true;}
+        rolloutWork=nullptr;invalidateForecast();
+        bool fallback=!best||best->first.empty();if(fallback)++rolloutFallbacks;
+        double seconds=std::chrono::duration<double>(Clock::now()-started).count();rolloutSeconds+=seconds;
+        if(details||frames)rolloutDiagnostics.emplace_back(Object{{"minute",num(now)},{"baseline_score",completed?num(baseline):Json()},{"projected_score",best?num(best->score):Json()},{"trials_completed",num(completed)},{"selected_trial",num(selected)},{"work",num(work.used)},{"budget_limited",Json(limited)},{"fallback",Json(fallback)},{"seconds",num(seconds)}});
+        return fallback?std::vector<Candidate>{}:std::move(best->first);
+    }
     void dispatch(){
         // Local safety diversions may continue during a communications outage,
         // but no new centrally dispatched trips are launched.
@@ -502,7 +593,13 @@ struct Engine {
                 std::tie(rule,seen)=learner->select(state);currentRule=rule;
                 learner->spend(size_t(n)+vehicles.size());
             }
-            auto all=collect();if(all.empty())break;std::vector<Candidate> selected;
+            std::vector<Candidate> selected;
+            if(rollingSearch()){
+                if(std::none_of(vehicles.begin(),vehicles.end(),[](const Vehicle& v){return v.phase==Phase::Idle;})||
+                    std::all_of(waiting.begin(),waiting.end(),[](const auto& w){return w.empty();}))break;
+                selected=selectRollout(waiting);
+            }
+            auto all=selected.empty()?collect():std::vector<Candidate>{};if(all.empty()&&selected.empty())break;
             if(optimizing())try{selected=solve(itineraries(all,waiting));}catch(const std::exception& e){++fallbacks;log(e.what());}
             if(selected.empty()){
                 auto best=std::min_element(all.begin(),all.end(),[&](auto& a,auto& b){return better(a,b);});selected.push_back(*best);}
@@ -675,7 +772,7 @@ struct Engine {
         for(auto& h:hospitals){occup+=h.occupiedMinutes;capMinutes+=h.capacityMinutes;}
         if(frames)for(auto& s:map.segments)segmentRows.emplace_back(Array{xy(s[0]),xy(s[1])});
         Json metrics(Object{{"score",num(score)},{"immediate_score",num(immediateScore)},{"delayed_score",num(delayedScore)},{"immediate_total",num(immediate)},{"delayed_total",num(delayed)},{"total",num(patients.size())},{"arrived",num(arrived)},{"treated",num(treated)},{"mean_evacuation",arrived?num(evac/arrived):Json()},{"max_evacuation",arrived?num(maxEvac):Json()},{"mean_pickup_wait",picked?num(wait/picked):Json()},{"mean_treatment_wait",treated?num(treatWait/treated):Json()},
-            {"vehicle_utilization",num(availableMinutes>0?busy/availableMinutes:0)},{"transfers",num(transfers)},{"deteriorations",num(deteriorations)},{"ambulances",num(vehicles.size())},{"ccps",num(sites.size())},{"hospital_utilization",resources&&capMinutes>0?num(occup/capMinutes):Json()},{"distance_km",num(dist)},{"empty_km",num(empty)},{"trips",num(trips)},{"dispatch_rounds",num(dispatchRounds)},{"solves",num(solves)},{"fallbacks",num(fallbacks)},{"solver_seconds",num(solverSeconds)},{"seconds",num(std::chrono::duration<double>(Clock::now()-start).count())}});
+            {"vehicle_utilization",num(availableMinutes>0?busy/availableMinutes:0)},{"transfers",num(transfers)},{"deteriorations",num(deteriorations)},{"ambulances",num(vehicles.size())},{"ccps",num(sites.size())},{"hospital_utilization",resources&&capMinutes>0?num(occup/capMinutes):Json()},{"distance_km",num(dist)},{"empty_km",num(empty)},{"trips",num(trips)},{"dispatch_rounds",num(dispatchRounds)},{"solves",num(solves)},{"fallbacks",num(fallbacks)},{"solver_seconds",num(solverSeconds)},{"rollout_rounds",num(rolloutRounds)},{"rollout_fallbacks",num(rolloutFallbacks)},{"rollout_seconds",num(rolloutSeconds)},{"seconds",num(std::chrono::duration<double>(Clock::now()-start).count())}});
         Object out{{"policy",Json(policy)},{"seed",num(seed)},{"scoring",Json(resources?"treatment initiation":"hospital handover")},{"dispatch_uses_latent_patient_state",Json(useLatent)}};
         out["metrics"].swap(metrics);output::put(out,"final",frame());
         output::put(out,"probabilities",output::take(std::move(probs)));output::put(out,"frames",output::take(std::move(snapshots)));
@@ -683,6 +780,7 @@ struct Engine {
         output::put(out,"ambulances",output::take(std::move(vehicleRows)));output::put(out,"trips",output::take(std::move(tripLog)));
         if(learner)out["rl"]=learner->info();
         if(optimizing())output::put(out,"solver_diagnostics",output::take(std::move(solverDiagnostics)));
+        if(rollingSearch())output::put(out,"rollout_diagnostics",output::take(std::move(rolloutDiagnostics)));
         output::put(out,"segments",output::take(std::move(segmentRows)));output::put(out,"log",output::take(std::move(logs)));
         return output::take(std::move(out));
     }

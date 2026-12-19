@@ -11,7 +11,7 @@ The entire simulation engine runs in native C++. A lightweight browser interface
 - **Road-network routing:** shortest paths along connected road segments; geographic map scale and travel-time calculation.
 - **Static optimization:** five dispatch methods, ambulance-trip schedules, method comparisons, survival CDFs, and CSV export.
 - **Dynamic evacuation:** interactive playback, timeline, ambulance breakdowns, road closures, newly discovered casualties, and event-triggered reoptimization.
-- **Dynamic survival comparison:** empirical CDFs for Greedy Survival, Advanced DCT, Immediate-first, and Reinforcement Learning under the same incident schedule.
+- **Dynamic survival comparison:** empirical CDFs for Greedy Survival, Advanced DCT, Immediate-first, Reinforcement Learning, and Adaptive Rollout under the same incident schedule.
 - **Patient menu:** plot the DCT, Weibull, Sacco RPM, and stochastic survival models with zoom, pan and SVG export.
 - **Research tools:** pooled transport, configurable hospital queues, patient-level survival, stochastic incidents and travel, parallel batch experiments, tracking, facility placement search, and GPS travel-time calibration.
 - **Project management:** save and load `.dts` files, including road maps, locations, scenario settings, and static results.
@@ -113,7 +113,7 @@ The static horizon limits **pickup time**, so hospital arrival may occur afterwa
 
 The Dynamic window simulates individual ambulances and patients under scheduled incidents.
 
-Set **Ambulance Capacity** (1–1000) in the scenario or directly in Dynamic. All four dynamic policies use it. Each trip carries up to capacity waiting patients from one CCP to one hospital, limited by available hospital beds. Beds are reserved for each assigned patient, even before pickup. Partial loads are allowed; no waiting for future patients or multi-stop pooling is modeled. Travel and loading assumptions remain those of the original Dynamic engine (instantaneous pickup/admission, 35 km/h on unrestricted roads). Changing capacity resets the replay and clears the comparison CDF. Map labels show onboard patients / capacity, and hovering an ambulance shows its assigned patient IDs. The status includes completed trips.
+Set **Ambulance Capacity** (1–1000) in the scenario or directly in Dynamic. All five dynamic policies use it. Each trip carries up to capacity waiting patients from one CCP to one hospital, limited by available hospital beds. Beds are reserved for each assigned patient, even before pickup. Partial loads are allowed; no waiting for future patients or multi-stop pooling is modeled. Travel and loading assumptions remain those of the original Dynamic engine (instantaneous pickup/admission, 35 km/h on unrestricted roads). Changing capacity resets the replay and clears the comparison CDF. Map labels show onboard patients / capacity, and hovering an ambulance shows its assigned patient IDs. The status includes completed trips.
 
 With capacity >1, Greedy Survival maximizes the sum of predicted survival for each feasible batch, and Immediate-first prioritizes the number of immediate patients before arrival time. Advanced DCT retains full remaining-horizon vehicle flow; each candidate trip has an integer vehicle count x and group-specific integer passenger counts y, constrained by x ≤ sum(y) ≤ capacity × x, per-group demand and hospital beds. Onboard groups remain together during road changes, repair or replanning. Capacity 1 uses the original single-patient formulation. The optimizer now retains a feasible greedy warm start and evaluates the selected schedule against an independently generated continuous-time greedy plan.
 
@@ -123,12 +123,53 @@ With capacity >1, Greedy Survival maximizes the sum of predicted survival for ea
 | **Immediate-first** | Reactive dispatch prioritizing immediate casualties, then earliest predicted arrival. |
 | **Advanced DCT** | Event-triggered rolling-horizon MILP that reoptimizes the remaining evacuation plan, including ambulance positions and onboard patients. |
 | **Reinforcement Learning** | Scenario-trained tabular Monte Carlo control chooses a feasible dispatch heuristic at each idle-ambulance decision. |
+| **Adaptive Rollout** | Solver-free multi-start search over continuous-time multi-trip schedules, refined by feasible whole-batch swaps. |
 
 ### Dynamic reinforcement learning
 
 RL trains in the same C++ event engine on up to 200 nominal episodes (fixed seed 0 by default). The state consists of nearest hospital, elapsed-horizon bucket, immediate-patient share, remaining waiting-patient share, and free-bed-to-waiting-patient ratio, each of the latter four discretized into four buckets. Its three actions are survival-maximizing batch selection, earliest predicted arrival, and immediate-first batch selection. Every-visit Monte Carlo estimates the remaining realized team reward (sum of survival probabilities for patients admitted by the horizon, minus reward already earned at the decision). Epsilon-greedy training anneals exploration from 0.60 toward 0.05; evaluation uses the learned greedy action, falling back to the survival rule for unseen states. It filters candidate trips to predicted arrival within the horizon and uses the same route, reservation, and batch logic regardless of the action.
 
 Training excludes the real scheduled incidents, so RL does not receive future event information. During evaluation it responds to discovery, failure, repair, and closures through the live state and feasible route choices. It does **not** retrain after incidents. This is a lightweight scenario-specific heuristic-selection RL baseline, not a neural network, a direct patient-level RL optimizer, or a guaranteed improvement over Greedy Survival/Advanced DCT. The state is intentionally approximate; unexpected events can produce unseen states. Training reuses the routing cache and stops after a bounded work budget (5 million patient/group/candidate inspection units), retaining completed episodes only. The Dynamic status reports completed episodes and learned states; the API also reports unseen-state dispatches and rule counts under the `rl` result object. The CDF includes RL automatically. Optional JSON inputs `"rl_training_episodes"` (1–200) and `"rl_seed"` (0–2147483647) control reproducible training. Original dynamic experiments include RL and report its training counts. Fixed-seed training is deterministic on the same build.
+
+### Adaptive Rollout (Dynamic and Research)
+
+Unlike the large time-expanded MILP, this policy uses a bounded set of constructive simulations to find a feasible evacuation plan. Each trial estimates the cumulative patient score by the common observation horizon, rather than choosing only the highest-survival next batch.
+
+1. Construct a continuous-time survival-first seed schedule using current ambulance positions, road access, patient groups and hospital capacity.
+2. Generate alternative schedules using predicted survival per travel minute, urgency (estimated loss from postponing transport), immediate-first, throughput, a mixed rule, and deterministic priority perturbations.
+3. Compare completed schedules under the original **sum of individual survival probabilities** objective, not the heuristic priorities. In Dynamic, compare onboard delivery count first, preserving existing onboard reservations.
+4. In Dynamic, refine the best complete plan by trying whole-batch swaps between or within ambulance itineraries. Reject swaps with unreachable routes, late arrivals or worse survival. Patient uniqueness, seats and hospital bed counts are preserved because complete batches and their destinations move together.
+5. Execute through the existing DES engine, replanning when new incidents change the operational state.
+
+Research uses the same constructive priorities but plans nominal future trips for currently idle ambulances, preserves existing commitments, and executes only each selected schedule's first wave. A joint predicted hospital calendar accounts for competition among proposed batches and existing reserved/queued patients for beds, teams and operating rooms. The actual Research event engine still controls travel, queues, treatment, patient overrides, and disruptions. Travel/service estimates are nominal; future incidents and sampled hidden patient states are excluded by default. The optional oracle setting remains available. Research uses no Dynamic trip-swap refinement.
+
+| Setting | Dynamic default | Research default |
+|---|---:|---:|
+| `rollout_trials` (1–48, includes seed) | 12 | 8 |
+| `rollout_work_budget` (1,000–10,000,000 inspection units) | 300,000 | 200,000 |
+
+Set these in the Dynamic optimization panel (top-level JSON) or Research optimization panel (nested `research` JSON). Dynamic always retains its existing continuous greedy seed, and the budget bounds additional trials and swap refinement; Research's budget includes the seed and calendar evaluations, with reactive greedy fallback if no complete usable plan is generated. The budget is deterministic, not a wall-clock deadline; routing, the seed construction in Dynamic, and actual simulation also consume time. An interrupted search retains completed feasible candidates only. Both modes report `rollout_diagnostics` (seed and selected predicted scores, selected trial, completed trials, budget status and planning time); Dynamic also reports accepted whole-trip swaps. Research summary-only experiments report aggregate rollout timing and fallbacks. The UI exposes comparison, playback, diagnostic CSVs, and the experiment policy selector. Greedy Survival remains the default.
+
+This is an approximate nominal optimization, not a proof of optimality or a guarantee of higher realized survival under uncertain incidents. Research's mean-time, currently-idle-fleet lookahead and joint calendar are approximations, especially with stochastic travel, queue changes or batch-fill waiting. Published Static benchmark methods are unchanged.
+
+**Reproducible synthetic comparison** (optional, standard-library Python): `python test/rollout_benchmark.py path/to/digital_twin --csv rollout_results.csv`. The script runs identical inputs and incident schedules for each policy, with 12 heterogeneous small grid scenarios (four containing deterministic disruptions) and a 144-patient Dynamic grid. Research additionally uses constrained reusable hospital resources and stochastic travel in six cases. The MILP solve limit is 0.25 s in these comparisons.
+
+| Dynamic (13 cases) | Mean expected survivors | Median end-to-end runtime |
+|---|---:|---:|
+| Greedy Survival | 19.9538 | 0.0037 s |
+| Immediate-first | 13.9931 | 0.0032 s |
+| Advanced DCT | 20.2501 | 0.2603 s |
+| Reinforcement Learning | 19.6764 | 0.0134 s |
+| Adaptive Rollout | 20.3505 | 0.0048 s |
+
+| Research (12 cases) | Mean expected survivors | Median end-to-end runtime |
+|---|---:|---:|
+| Greedy Survival | 13.6193 | 0.0042 s |
+| Batch MILP | 12.8621 | 0.0248 s |
+| Advanced DCT (Lookahead) | 12.5086 | 0.0244 s |
+| Adaptive Rollout | 13.9095 | 0.0082 s |
+
+Example run on one Linux machine (C++20, -O2, HiGHS 1.13.1; process startup and JSON I/O included). Dynamic Rollout beat/tied/lost against Greedy Survival in 10/1/2 cases and against Advanced DCT in 6/1/6. Research Rollout beat/tied/lost against Greedy Survival in 7/0/5 and against Lookahead in 10/0/2. These fixed synthetic cases are development tests, not independent operational validation, and speed depends on hardware, map and solver settings.
 
 ### Controls and incidents
 
@@ -148,7 +189,7 @@ Use **Play/Pause**, **Step**, **Reset**, or the timeline slider to inspect the s
 | Communication failure | Global dispatch outage duration. |
 | Fuel shortage / refueling | Ambulance ID and refueling duration. |
 
-All eight new incidents are supported by the four Dynamic dispatch policies. Research additionally supports bed and medical resource reductions. Select an incident from the dropdown; only applicable inputs are shown. Choose New CCP and click the map (or enter projected coordinates), or choose road closure/slowdown and click a road for its segment ID. The map displays hospital closure, reduced-speed segments, rescue travel, patient transfer, refueling and newly created locations/vehicles; status includes communications, transfer and deterioration counts. See the shared incident semantics below.
+All eight new incidents are supported by the five Dynamic dispatch policies. Research additionally supports bed and medical resource reductions. Select an incident from the dropdown; only applicable inputs are shown. Choose New CCP and click the map (or enter projected coordinates), or choose road closure/slowdown and click a road for its segment ID. The map displays hospital closure, reduced-speed segments, rescue travel, patient transfer, refueling and newly created locations/vehicles; status includes communications, transfer and deterioration counts. See the shared incident semantics below.
 
 Incident IDs are one-based. Times are absolute simulation minutes. Repair and reopening are scheduled automatically. A patient's injury time must not be later than discovery.
 
@@ -172,7 +213,7 @@ The dynamic map legend identifies ordinary, rescue/transfer and refueling phases
 
 ### Survival CDF
 
-Click **Survival CDF** to compare all four dynamic policies from minute zero to the same observation horizon, using identical initial inputs and scheduled incidents.
+Click **Survival CDF** to compare all five dynamic policies from minute zero to the same observation horizon, using identical initial inputs and scheduled incidents.
 
 - **Horizontal axis:** survival probability at hospital arrival.
 - **Vertical axis:** cumulative percentage of all patients.
@@ -203,15 +244,16 @@ The **Research**, **Experiment**, **Placement**, and **GPS validation** menu but
 
 Set **Ambulance Capacity** (1–1000) and run Research. Each vehicle can load up to that many waiting patients from one casualty collection point and unload them at one hospital. The capacity is enforced at assignment and boarding, and reservations prevent duplicate assignments. Configure loading and unloading duration per batch; optional batch-fill waiting occurs at pickup when seats remain, and can add newly available patients from that CCP before loading. Routine trips do not include transfers between ambulances or multi-CCP/multi-hospital stops; emergency rescue transfers can be scheduled as incidents.
 
-Research offers six policies:
+Research offers seven policies:
 - **Greedy Survival**: selects a feasible batch with maximum predicted sum of individual survival probabilities.
 - **Immediate-first**: prioritizes more immediate patients, then predicted survival and arrival time.
 - **Earliest Arrival**: prioritizes the earliest estimated handover.
 - **Batch MILP**: HiGHS integer set-packing/matching over candidate batches for currently idle ambulances, ensuring each vehicle and patient is used at most once and fixed hospital capacity is respected. It is not the original full-horizon DCT or Advanced DCT. Generated candidates use ranked chunks; solver limits, verified feasible greedy warm starts and diagnostics are available. This is a heuristic online optimizer, not a guarantee of the globally optimal multi-patient schedule.
 - **Advanced DCT (Lookahead)**: Research-specific rolling lookahead MILP over bounded itinerary columns, with unique patients, vehicles and fixed-capacity admissions constraints. Predicts successive trips using the Research patient score, service times and resource calendar, then executes only the first trip of each selected itinerary before reconsidering current state. This is an approximate multi-trip adaptation, not the identical Dynamic time-expanded formulation; hypothetical extra hospital congestion is approximated.
+- **Adaptive Rollout**: solver-free multi-start nominal fleet rollout and shared-resource-calendar scoring, executing the first wave of the best predicted schedule. See the Dynamic and Research rollout description above.
 - **Reinforcement Learning**: shared tabular Monte Carlo rule learner trains in the same Research event engine for nominal episodes (default 30), without scheduled or stochastic future disruptions. It selects a feasible survival/earliest/immediate rule; the evaluation uses actual live resource and incident states.
 
-Research optimizer settings include `solver_time_limit_seconds` (2 by default), `solver_mip_gap` (0.01), `lookahead_minutes` (60), `lookahead_trips` (4), `lookahead_choices_per_vehicle` (4), `rl_training_episodes` (30), and `rl_seed` (0). The shared rule learner lives in `src/policy.hpp`; the published static formulation remains separate. Research and Dynamic have different resource/scoring semantics, so cross-engine score comparisons still require explicit harmonization.
+Research optimizer settings include `solver_time_limit_seconds` (2 by default), `solver_mip_gap` (0.01), `lookahead_minutes` (60), `lookahead_trips` (4), `lookahead_choices_per_vehicle` (4), `rl_training_episodes` (30), and `rl_seed` (0). Adaptive Rollout uses the additional settings and diagnostics described above. The shared rule learner and rollout priority rules live in `src/policy.hpp`; the published static formulation remains separate. Research and Dynamic have different resource/scoring semantics, so cross-engine score comparisons still require explicit harmonization.
 
 ### 2. Hospital discrete-event resources
 
@@ -245,7 +287,7 @@ All times and durations are minutes. In the JSON examples below, each object is 
 | Fuel shortage/refueling | `{"kind":"fuel","time":30,"id":1,"duration":10}` | Temporarily stop vehicle at its current position; onboard patients retained. Dynamic releases uncollected reservations as for a breakdown; Research pauses the existing assignment. Real breakdown and fuel delays overlap until both end. Refueling alone does not authorize a breakdown rescue. No fuel consumption, range, fuel depot or refuel travel model. |
 | Medical resource shortage (Research only) | `{"kind":"resources","time":30,"id":1,"duration":20,"teams_lost":2,"ors_lost":1}` | Requires hospital resources enabled. Reduce new available treatment-team and OR slots independently (0–1,000 loss each, at least one nonzero). Existing treatment continues; new treatment starts obey effective slots. Overlapping losses add and restore independently. |
 
-For planned incidents, reproducibility is controlled by the schedule and the existing seed. In Research, only breakdowns and discoveries have built-in random event generators; the new incidents are explicitly scheduled, not automatically sampled. All four original Dynamic policies share the new incident physics; RL nominal training still excludes scheduled incidents and its learned model is not updated mid-run. Rescue/transfer movement is excluded from Advanced DCT's available fleet until completion, then reoptimization returns the vehicle to regular service. Advanced DCT's rounded travel legs remain for optimized journeys; safety diversions and rescue movement use continuous travel times. Both engines retain the road access approximation and the existing survival-scoring semantics. New Research metrics include transfers, deterioration count, final fleet and CCP count; vehicle exports include activation minute. 
+For planned incidents, reproducibility is controlled by the schedule and the existing seed. In Research, only breakdowns and discoveries have built-in random event generators; the new incidents are explicitly scheduled, not automatically sampled. All five Dynamic policies share the new incident physics; RL nominal training still excludes scheduled incidents and its learned model is not updated mid-run. Rescue/transfer movement is excluded from Advanced DCT and Adaptive Rollout's available fleet until completion, then reoptimization returns the vehicle to regular service. Both Advanced DCT and Adaptive Rollout execute continuous travel times; the Advanced DCT model uses conservative rounded planning ticks. Both engines retain the road access approximation and the existing survival-scoring semantics. New Research metrics include transfers, deterioration count, final fleet and CCP count; vehicle exports include activation minute. 
 
 For instance, a hospital capacity incident is:
 ```json
@@ -313,7 +355,7 @@ A research scenario uses normal project fields and optional `research`, `events`
 ./build/digital_twin --verify-paper
 ```
 
-The map commands emit normalized JSON geometry. The static run accepts native C++ projects with `"method": "All"` to evaluate all five methods. Dynamic inputs use the scenario fields plus `"policy"` (Greedy Survival, Advanced DCT, Immediate-first, Reinforcement Learning, or All) and an optional `"events"` array. See [test/dynamic.cpp](test/dynamic.cpp) for an executable sample with incidents.
+The map commands emit normalized JSON geometry. The static run accepts native C++ projects with `"method": "All"` to evaluate all five methods. Dynamic inputs use the scenario fields plus `"policy"` (Greedy Survival, Advanced DCT, Immediate-first, Reinforcement Learning, Adaptive Rollout, or All) and an optional `"events"` array. See [test/dynamic.cpp](test/dynamic.cpp) for an executable sample with incidents.
 
 ## Research verification
 

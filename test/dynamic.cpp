@@ -16,7 +16,7 @@ int main(){
     check(rejected,"Missing node accepted");
     const char* data=R"({"map":{"scale":0.1,"roads":[[[0,0],[10,0]],[[0,0],[0,10],[10,10],[10,0]]]},"horizon":30,"curve":3,"ccps":[{"position":[10,0],"immediate":1,"delayed":1}],"hospitals":[{"position":[0,0],"ambulances":1,"capacity":3}],"policy":"All","events":[{"kind":"close","time":0,"id":1,"duration":3},{"kind":"discover","time":2,"id":1,"injury":1,"immediate":1,"delayed":1},{"kind":"failure","time":4,"id":1,"duration":2}]})";
     auto scenario=parse(data);auto results=runDynamic(scenario);
-    for(auto name:{"Greedy Survival","Advanced DCT","Immediate-first","Reinforcement Learning"}){
+    for(auto name:{"Greedy Survival","Advanced DCT","Immediate-first","Reinforcement Learning","Adaptive Rollout"}){
         const auto& row=required(results,name);const auto& final=required(row,"final");
         const auto& probabilities=array(required(row,"probabilities"));
         check(probabilities.size()==4,"Discovered patients missing");
@@ -32,7 +32,7 @@ int main(){
     scenario.get<Object>()["horizon"]=Json(1.0);scenario.get<Object>()["events"]=Json(Array{});
     scenario.get<Object>()["policy"]=Json("All");
     auto shortRun=runDynamic(scenario);
-    for(auto name:{"Greedy Survival","Advanced DCT","Immediate-first","Reinforcement Learning"})check(required(required(required(shortRun,name),"final"),"admitted").get<double>()==0,"Early horizon includes late admission");
+    for(auto name:{"Greedy Survival","Advanced DCT","Immediate-first","Reinforcement Learning","Adaptive Rollout"})check(required(required(required(shortRun,name),"final"),"admitted").get<double>()==0,"Early horizon includes late admission");
     auto priority=parse(R"({"map":{"scale":0.1,"roads":[[[0,0],[10,0]]]},"horizon":4,"ccps":[{"position":[10,0],"immediate":1,"delayed":1}],"hospitals":[{"position":[0,0],"ambulances":1,"capacity":1}],"policy":"All","ambulance_capacity":3})");
     auto comparison=runDynamic(priority);
     const auto& pf=array(required(required(comparison,"Immediate-first"),"probabilities"));
@@ -51,13 +51,13 @@ int main(){
         check(ps.size()==6&&ps[0].get<double>()>0,"Grouped dispatch did not preserve patient ID tie-break");
         for(size_t i=1;i<ps.size();++i)check(ps[i].get<double>()==0,"Grouped dispatch exceeded hospital capacity");
     }
-    // All four policies must load multiple passengers from one CCP, bounded by seats and beds.
+    // All five policies must load multiple passengers from one CCP, bounded by seats and beds.
     auto batch=parse(R"({"map":{"scale":0.1,"roads":[[[0,0],[10,0]],[[0,0],[0,10],[10,10],[10,0]]]},"horizon":4,"curve":2,"ccps":[{"position":[10,0],"immediate":2,"delayed":3}],"hospitals":[{"position":[0,0],"ambulances":1,"capacity":5}],"policy":"All"})");
     auto& b=batch.get<Object>();
     for(int cap:{1,2,3,4,6}){
         b["ambulance_capacity"]=Json(double(cap));
         auto all=runDynamic(batch);
-        for(auto name:{"Greedy Survival","Advanced DCT","Immediate-first","Reinforcement Learning"}){
+        for(auto name:{"Greedy Survival","Advanced DCT","Immediate-first","Reinforcement Learning","Adaptive Rollout"}){
             auto& final=required(required(all,name),"final");
             check(required(final,"admitted").get<double>()==std::min(cap,5),"Batch seats or available beds not respected");
             check(required(final,"completed_trips").get<double>()==1,"Batch should complete exactly one trip");
@@ -67,14 +67,14 @@ int main(){
     b["ambulance_capacity"]=Json(3.0);
     b.at("hospitals").get<Array>()[0].get<Object>()["capacity"]=Json(2.0);
     auto partial=runDynamic(batch);
-    for(auto name:{"Greedy Survival","Advanced DCT","Immediate-first","Reinforcement Learning"}){
+    for(auto name:{"Greedy Survival","Advanced DCT","Immediate-first","Reinforcement Learning","Adaptive Rollout"}){
         check(required(required(required(partial,name),"final"),"admitted").get<double>()==2,"Partial trip did not respect hospital beds");
     }
     b.at("hospitals").get<Array>()[0].get<Object>()["capacity"]=Json(5.0);
     b["horizon"]=Json(30.0);
     b["events"]=parse(R"([{"kind":"failure","time":3,"id":1,"duration":3},{"kind":"close","time":4,"id":1,"duration":5},{"kind":"discover","time":6,"id":1,"injury":5,"immediate":1,"delayed":2}])");
     auto batchAll=runDynamic(batch);
-    for(auto name:{"Greedy Survival","Advanced DCT","Immediate-first","Reinforcement Learning"}){
+    for(auto name:{"Greedy Survival","Advanced DCT","Immediate-first","Reinforcement Learning","Adaptive Rollout"}){
         b["policy"]=Json(name);auto single=runDynamic(batch);auto& row=required(single,name);
         auto& f=array(required(row,"frames"));
         auto& vehicle=array(required(f[3],"vehicles"))[0];
@@ -94,7 +94,7 @@ int main(){
     auto& h=b.at("hospitals").get<Array>()[0].get<Object>();h["ambulances"]=Json(4.0);h["capacity"]=Json(15.0);
     auto& c=b.at("ccps").get<Array>()[0].get<Object>();c["immediate"]=Json(10.0);c["delayed"]=Json(10.0);
     auto fleet=runDynamic(batch);
-    for(auto name:{"Greedy Survival","Advanced DCT","Immediate-first","Reinforcement Learning"}){
+    for(auto name:{"Greedy Survival","Advanced DCT","Immediate-first","Reinforcement Learning","Adaptive Rollout"}){
         auto& f=required(required(fleet,name),"final");
         check(required(f,"admitted").get<double>()==15,"Multiple ambulances failed to use available beds");
         check(required(f,"completed_trips").get<double>()==8,"Fleet did not complete expected full and partial trips");
@@ -102,7 +102,7 @@ int main(){
     }
     b["horizon"]=Json(4.0);h["ambulances"]=Json(1.0);h["capacity"]=Json(5.0);
     auto experiment=runExperiments(Json(Object{{"project",batch},{"experiment",parse(R"({"mode":"legacy_dynamic","repetitions":1,"capacities":[1,3]})")}}));
-    check(required(experiment,"completed").get<double>()==8,"Dynamic capacity sweep did not complete");
+    check(required(experiment,"completed").get<double>()==10,"Dynamic capacity sweep did not complete");
     for(auto& row:array(required(experiment,"runs"))){
         check(required(required(row,"metrics"),"arrived").get<double>()==required(row,"capacity").get<double>(),"Dynamic experiment ignored ambulance capacity");
     }
@@ -112,12 +112,25 @@ int main(){
     auto tradeoff=parse(R"({"map":{"scale":0.1,"roads":[[[0,0],[10,0],[30,0]]]},"horizon":12,"curve":2,"ambulance_capacity":3,"ccps":[{"position":[10,0],"immediate":7,"delayed":2},{"position":[30,0],"immediate":0,"delayed":3}],"hospitals":[{"position":[0,0],"ambulances":1,"capacity":12}],"policy":"All"})");
     const char* rlName="Reinforcement Learning";
     auto comparisonRl=runDynamic(tradeoff);auto& rlRow=required(comparisonRl,rlName);auto& info=required(rlRow,"rl");
-    check(comparisonRl.get<Object>().size()==4,"Comparison missing RL");
+    check(comparisonRl.get<Object>().size()==5,"Comparison missing a policy");
     check(required(info,"training_episodes").get<double>()==200&&required(info,"learned_states").get<double>()>0&&required(info,"training_decisions").get<double>()>0,"RL did not train");
     const auto& rules=required(info,"action_counts");
     check(required(rules,"Earliest Arrival").get<double>()+required(rules,"Immediate-first").get<double>()>0,"RL did not use learned alternative actions");
     auto score=[](const Json& row){return required(required(row,"final"),"score").get<double>();};
     check(score(rlRow)>score(required(comparisonRl,"Greedy Survival")),"RL failed synthetic long-vs-short tradeoff");
+    const auto& rollout=required(comparisonRl,"Adaptive Rollout");const auto& diag=array(required(rollout,"rollout_diagnostics")).front();
+    check(score(rollout)>score(required(comparisonRl,"Greedy Survival")),"Rollout failed long-vs-short tradeoff");
+    check(score(rollout)+1e-8>=score(required(comparisonRl,"Advanced DCT")),"Rollout failed to match DCT on tradeoff");
+    check(required(diag,"projected_score").get<double>()>=required(diag,"baseline_score").get<double>()&&required(diag,"trials_completed").get<double>()==12,"Rollout did not evaluate feasible plans");
+    check(!rollout.contains("solver_diagnostics"),"Rollout unexpectedly used MILP");
+    auto replayTask=tradeoff;replayTask.get<Object>()["policy"]=Json("Adaptive Rollout");auto replayRollout=runDynamic(replayTask);
+    check(required(required(replayRollout,"Adaptive Rollout"),"probabilities")==required(rollout,"probabilities"),"Rollout replay differs from CDF");
+    // Future discoveries cannot affect the initial nominal rollout.
+    replayTask.get<Object>()["events"]=parse(R"([{"kind":"discover","time":2,"id":2,"injury":1,"immediate":2,"delayed":1}])");
+    auto interrupted=runDynamic(replayTask);const auto& first=array(required(required(interrupted,"Adaptive Rollout"),"rollout_diagnostics")).front();
+    check(required(first,"projected_score")==required(diag,"projected_score")&&required(first,"selected_trial")==required(diag,"selected_trial"),"Rollout used future incidents");
+    replayTask.get<Object>()["events"]=Json(Array{});replayTask.get<Object>()["rollout_trials"]=Json(1.);
+    auto baseline=runDynamic(replayTask);check(score(required(baseline,"Adaptive Rollout"))<=score(rollout)+1e-8,"Rollout worsened its nominal seed");
     auto& tr=tradeoff.get<Object>();tr["policy"]=Json(rlName);
     auto repeat=runDynamic(tradeoff);auto repeat2=runDynamic(tradeoff);
     check(repeat==repeat2,"Fixed-seed RL replay not deterministic");
@@ -164,10 +177,14 @@ int main(){
     check(required(required(guardedRow,"final"),"admitted").get<double>()==144,"Medium MILP timeout lost feasible transports");
     medium.get<Object>()["policy"]=Json("Greedy Survival");auto greedyMedium=runDynamic(medium);
     check(score(guardedRow)+1e-8>=score(required(greedyMedium,"Greedy Survival")),"Guard accepted a worse nominal plan than greedy");
+    medium.get<Object>()["policy"]=Json("Adaptive Rollout");medium.get<Object>()["rollout_work_budget"]=Json(1000.);
+    auto budgetRun=runDynamic(medium);auto& search=required(budgetRun,"Adaptive Rollout");
+    check(score(search)+1e-8>=score(required(greedyMedium,"Greedy Survival")),"Budget exhaustion lost the greedy seed");
+    check(required(array(required(search,"rollout_diagnostics")).front(),"budget_limited").get<bool>(),"Rollout budget not enforced");
     auto directed=parse(R"({"map":{"scale":0.1,"roads":[[[0,0],[10,0]],[[10,0],[10,10],[0,0]]],"road_directions":[1,1]},"horizon":10,"curve":2,"ccps":[{"position":[10,0],"immediate":1,"delayed":0}],"hospitals":[{"position":[0,0],"ambulances":1,"capacity":1}],"policy":"All"})");
     auto directedRun=runDynamic(directed);
     double arrival=(1+1+std::sqrt(2.))*60/35;
     for(auto& [name,row]:directedRun.get<Object>())check(std::abs(score(row)-survival(2,0,arrival))<1e-8,"Dynamic ignored directed road geometry");
-    std::cout<<"OSM XML, dynamic incidents, all four policies, playback, CDF probabilities, horizon, batches, capacity sweeps and RL learning passed.\n";
+    std::cout<<"OSM XML, dynamic incidents, all five policies, playback, CDF probabilities, horizon, batches, capacity sweeps and RL learning passed.\n";
   }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

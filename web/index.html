@@ -63,10 +63,10 @@
   </main>
   <dialog id="researchDialog" class="research-dialog">
     <div class="map-heading"><h2>Research simulation</h2><button id="closeResearch">Close</button></div>
-    <p class="note">Extended event simulation with hospital queues and stochastic settings. Batch MILP optimizes current dispatches; Advanced DCT (Lookahead) uses bounded multi-trip itineraries; RL learns which feasible dispatch rule to apply.</p>
+    <p class="note">Extended event simulation with hospital queues and stochastic settings. Batch MILP optimizes current dispatches; Advanced DCT (Lookahead) uses bounded multi-trip itineraries; RL learns which feasible dispatch rule to apply; Adaptive Rollout compares multiple nominal multi-trip schedules without a MILP.</p>
     <form id="researchForm">
     <div class="research-grid">
-      <label>Policy<select id="researchPolicy"><option>Greedy Survival</option><option>Immediate-first</option><option>Earliest Arrival</option><option>Batch MILP</option><option>Advanced DCT (Lookahead)</option><option>Reinforcement Learning</option></select></label>
+      <label>Policy<select id="researchPolicy"><option>Greedy Survival</option><option>Immediate-first</option><option>Earliest Arrival</option><option>Batch MILP</option><option>Advanced DCT (Lookahead)</option><option>Reinforcement Learning</option><option>Adaptive Rollout</option></select></label>
       <label>Random seed<input id="rSeed" type="number" min="0" max="2147483647" step="1" value="1" required></label>
       <label>Ambulance capacity<input id="rCapacity" type="number" min="1" max="1000" step="1" value="1" required></label>
       <label>Base speed (km/h)<input id="rSpeed" type="number" min="1" max="200" step="any" value="35" required></label>
@@ -92,6 +92,8 @@
       <label>Lookahead window (min)<input id="rLookahead" type="number" min="1" max="1440" step="1" value="60" required></label>
       <label>Maximum trips per itinerary<input id="rLookaheadTrips" type="number" min="1" max="12" step="1" value="4" required></label>
       <label>First choices per ambulance<input id="rLookaheadChoices" type="number" min="1" max="16" step="1" value="4" required></label>
+      <label>Rollout trials<input id="rRolloutTrials" type="number" min="1" max="48" step="1" value="8" required></label>
+      <label>Rollout work budget<input id="rRolloutBudget" type="number" min="1000" max="10000000" step="1" value="200000" required></label>
       <label>RL training episodes<input id="rRlEpisodes" type="number" min="1" max="200" step="1" value="30" required></label>
       <label>RL training seed<input id="rRlSeed" type="number" min="0" max="2147483647" step="1" value="0" required></label>
       </div><label class="inline-check"><input id="rLatent" type="checkbox">Oracle experiment: dispatch sees sampled patient frailty and lifetime</label>
@@ -142,7 +144,7 @@
       <div id="rPlaybackPanel"><svg id="researchMap" viewBox="0 0 1715 810" aria-label="Research playback map"></svg>
         <div class="toolbar"><button id="rPlay">Play</button><label class="wide-label">Minute <span id="rMinute">0</span><input id="rTimeline" type="range" min="0" max="240" value="0"></label></div><p id="rFrameInfo"></p></div>
       <div class="toolbar"><button id="rExport">Export full JSON</button><button id="rPatientCsv">Export patient CSV</button><button id="rTripCsv">Export trip CSV</button></div>
-      <div id="rCdf"></div><details id="rSolverPanel" hidden><summary>Solver diagnostics</summary><button type="button" id="rSolverCsv">Export diagnostics CSV</button><div class="scroll"><table id="rSolverTable"><thead><tr><th>Minute</th><th>Status</th><th>Variables</th><th>Constraints</th><th>Seconds</th><th>Gap</th><th>Seed objective</th><th>Incumbent</th><th>Bound</th><th>Selected plan</th></tr></thead><tbody></tbody></table></div></details><details><summary>Incident and dispatch event log</summary><pre id="rIncidentLog"></pre></details>
+      <div id="rCdf"></div><details id="rSolverPanel" hidden><summary>Solver diagnostics</summary><button type="button" id="rSolverCsv">Export diagnostics CSV</button><div class="scroll"><table id="rSolverTable"><thead><tr><th>Minute</th><th>Status</th><th>Variables</th><th>Constraints</th><th>Seconds</th><th>Gap</th><th>Seed objective</th><th>Incumbent</th><th>Bound</th><th>Selected plan</th></tr></thead><tbody></tbody></table></div></details><details id="rRolloutPanel" hidden><summary>Adaptive Rollout diagnostics</summary><button type="button" id="rRolloutCsv">Export rollout CSV</button><div class="scroll"><table id="rRolloutTable"><thead><tr><th>Minute</th><th>Greedy seed score</th><th>Selected score</th><th>Trial (0 = seed)</th><th>Trials completed</th><th>Work</th><th>Budget reached</th><th>Seconds</th></tr></thead><tbody></tbody></table></div></details><details><summary>Incident and dispatch event log</summary><pre id="rIncidentLog"></pre></details>
       <details open><summary>Patient tracking</summary><div class="toolbar"><label>Filter patient ID or status<input id="rFilter" placeholder="e.g. 4 or Onboard"></label><button id="rPrevious">Previous</button><button id="rNext">Next</button><span id="rPage"></span></div><div class="scroll"><table id="rPatientTable"><thead><tr><th>ID</th><th>CCP</th><th>Priority</th><th>Model</th><th>State</th><th>Ambulance / Hospital</th><th>Pickup</th><th>Arrival</th><th>Treatment</th><th>Survival</th></tr></thead><tbody></tbody></table></div><pre id="rPatientHistory"></pre></details>
       <details><summary>Ambulance tracking</summary><div class="scroll"><table id="rVehicleTable"><thead><tr><th>ID</th><th>Trips</th><th>Distance (km)</th><th>Empty (km)</th><th>Utilization</th></tr></thead><tbody></tbody></table></div><pre id="rVehicleTrips"></pre></details>
     </section>
@@ -171,7 +173,7 @@
     <form id="placementForm"><div class="research-grid">
       <label>Facility type<select id="pKind"><option value="hospitals">Hospital</option><option value="ccps">Casualty collection point</option></select></label>
       <label>Facility ID<select id="pId"></select></label>
-      <label>Policy<select id="pPolicy"><option>Greedy Survival</option><option>Immediate-first</option><option>Earliest Arrival</option><option>Batch MILP</option><option>Advanced DCT (Lookahead)</option><option>Reinforcement Learning</option></select></label>
+      <label>Policy<select id="pPolicy"><option>Greedy Survival</option><option>Immediate-first</option><option>Earliest Arrival</option><option>Batch MILP</option><option>Advanced DCT (Lookahead)</option><option>Reinforcement Learning</option><option>Adaptive Rollout</option></select></label>
     </div><label>Candidate map coordinates, one x,y pair per line<textarea rows="5" id="pCandidates" required></textarea></label>
     <div class="toolbar"><button type="button" id="pSample">Sample nearby road vertices</button><button class="primary" id="pRun" type="submit">Evaluate candidates</button><button id="pApply" type="button" disabled>Apply best location</button></div></form>
     <p id="pStatus" role="status"></p><div class="scroll"><table id="pTable"><thead><tr><th>Position</th><th>Expected survivors</th><th>Arrived</th><th>Status</th></tr></thead><tbody></tbody></table></div>
@@ -208,20 +210,22 @@
     <div class="toolbar">
       <button id="playDynamic">Play</button><button id="stepDynamic">Step</button><button id="resetDynamic">Reset</button>
       <label>Ambulance Capacity <input id="dynamicCapacity" type="number" min="1" max="1000" step="1" value="1"></label>
-      <label>Policy <select id="dynamicPolicy"><option>Greedy Survival</option><option>Advanced DCT</option><option>Immediate-first</option><option>Reinforcement Learning</option></select></label>
+      <label>Policy <select id="dynamicPolicy"><option>Greedy Survival</option><option>Advanced DCT</option><option>Immediate-first</option><option>Reinforcement Learning</option><option>Adaptive Rollout</option></select></label>
       <button id="dynamicCdfButton">Survival CDF</button>
     </div>
     <label>Minute <span id="dynamicMinute">0</span><input id="timeline" type="range" min="0" max="240" value="0"></label>
     <p id="dynamicStatus" role="status"></p>
-    <details><summary>Advanced DCT solver settings</summary><form id="dctSettings" class="toolbar">
+    <details><summary>Dispatch optimization settings</summary><form id="dctSettings" class="toolbar">
       <label>Time limit (s)<input id="dctLimit" type="number" min=".001" max="120" step="any" value="5" required></label>
       <label>Relative gap (0–1)<input id="dctGap" type="number" min="0" max="1" step="any" value=".01" required></label>
       <label>Planning step (min)<input id="dctStep" type="number" min=".25" max="10" step="any" value="1" required></label>
       <label>Planning window (min)<input id="dctWindow" type="number" min="1" max="1440" step="1" value="240" required></label>
       <label>MILP variable budget<input id="dctBudget" type="number" min="1000" max="1000000" step="1" value="100000" required></label>
+      <label>Rollout trials<input id="dRolloutTrials" type="number" min="1" max="48" step="1" value="12" required></label>
+      <label>Rollout work budget<input id="dRolloutBudget" type="number" min="1000" max="10000000" step="1" value="300000" required></label>
       <label class="inline-check"><input id="dctAdaptive" type="checkbox" checked>Adaptive planning step</label>
       <button type="submit">Apply settings</button>
-    </form><p class="note">MILP planning uses a conservative time lattice; actual trips use continuous travel times. A feasible continuous greedy plan is retained if the optimized plan predicts worse results.</p></details>
+    </form><p class="note">MILP planning uses a conservative time lattice; actual trips use continuous travel times. A feasible continuous greedy plan is retained if the optimized plan predicts worse results. Adaptive Rollout searches alternative plans without a MILP, using a deterministic work budget.</p></details>
     <form id="incidentForm" class="toolbar incident-controls">
 <label>Incident<select id="incidentKind"><option value="failure">Ambulance breakdown</option><option value="close">Road closure</option><option value="discover">Discover patients</option><option value="shutdown">Hospital shutdown</option><option value="slow">Partial road obstruction</option><option value="reinforce">Ambulance reinforcement</option><option value="deteriorate">Patient deterioration</option><option value="transfer">Emergency patient transfer</option><option value="new_ccp">Establish new CCP</option><option value="communication">Communication failure</option><option value="fuel">Fuel shortage / refueling</option></select></label>
 <label data-inc-field="time"><span>Start minute</span><input id="incidentTime" type="number" min="0" step="any" value="10" required></label>
@@ -240,6 +244,7 @@
     <p class="note">Click the map to select a road or new CCP position. Incidents use absolute minutes.</p>
     <pre id="dynamicLog"></pre><div id="dynamicCdf"></div>
     <details id="dctSolverPanel" hidden><summary>Advanced DCT solver diagnostics</summary><button id="dctSolverCsv">Export diagnostics CSV</button><div class="scroll"><table id="dctSolverTable"><thead><tr><th>Minute</th><th>Status</th><th>Variables</th><th>Constraints</th><th>Seconds</th><th>Gap</th><th>Seed objective</th><th>Incumbent</th><th>Bound</th><th>Greedy projected</th><th>MILP projected</th><th>Selected plan</th></tr></thead><tbody></tbody></table></div></details>
+    <details id="dRolloutPanel" hidden><summary>Adaptive Rollout diagnostics</summary><button type="button" id="dRolloutCsv">Export rollout CSV</button><div class="scroll"><table id="dRolloutTable"><thead><tr><th>Minute</th><th>Greedy seed score</th><th>Selected score</th><th>Trial (0 = seed)</th><th>Trials completed</th><th>Work</th><th>Budget reached</th><th>Seconds</th></tr></thead><tbody></tbody></table></div></details>
   </dialog>
   <dialog id="locationDialog"><form id="locationForm">
     <h2 id="locationTitle"></h2>
