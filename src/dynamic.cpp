@@ -149,7 +149,7 @@ struct Milp {
 };
 using policy::RuleLearner;using policy::TrainingBudget;using policy::RlState;
 struct Engine {
-    int horizon,curve,capacity,planningWindow,modelBudget;double solverLimit,solverGap,planningStep,baseStep;bool adaptiveStep;bool advanced,immediate,dirty=true,fallback=false; int replans=0,fallbacks=0,seq=0;
+    int horizon,curve,capacity,planningWindow,modelBudget;double solverLimit,solverGap,planningStep,baseStep;bool adaptiveStep;bool advanced,immediate,rollout,dirty=true,fallback=false; int replans=0,fallbacks=0,seq=0;
     double time=0,scale;std::vector<Line> segments,open;
     std::vector<int> closed,beds,shutdowns,directions,openDirections;incidents::Slowdowns slowdowns;std::vector<double> openSpeeds;int communications=0,transfers=0,deteriorations=0;size_t futureFleet=0;std::vector<Point> sites,hospitals;std::vector<Patient> patients;std::vector<Vehicle> vehicles;
     std::vector<std::deque<Action>> plan;
@@ -157,9 +157,12 @@ struct Engine {
     std::map<std::pair<Point,Point>,std::optional<Route>> cache;
     std::optional<RoadNetwork> network;
     Array log,solverDiagnostics;int qualityFallbacks=0;
+    Array rolloutDiagnostics;int rolloutTrials,rolloutBudget;
     std::optional<RuleLearner> rl;
     double earned=0;
-    Engine(const Json&s,bool adv,bool imm=false,bool learn=false):advanced(adv),immediate(imm) {
+    Engine(const Json&s,bool adv,bool imm=false,bool learn=false,bool search=false):advanced(adv||search),immediate(imm),rollout(search) {
+        rolloutTrials=s.contains("rollout_trials")?integer(required(s,"rollout_trials"),1,48):12;
+        rolloutBudget=s.contains("rollout_work_budget")?integer(required(s,"rollout_work_budget"),1000,10000000):300000;
         if(learn)rl.emplace(s.contains("rl_training_episodes")?integer(required(s,"rl_training_episodes"),1,200):200,
                             s.contains("rl_seed")?integer(required(s,"rl_seed"),0,2147483647):0);
         horizon=s.contains("horizon")?integer(required(s,"horizon"),1,1440):Horizon;
@@ -362,7 +365,10 @@ struct Engine {
             }
         }return quality;
     }
-    Plans continuousGreedyPlan(){
+    Plans continuousGreedyPlan(int trial=0,policy::RolloutWork* work=nullptr){
+        size_t decision=0;
+        auto spend=[&](size_t count=1){if(work)work->spend(count);};
+        spend(patients.size()+vehicles.size());
         Plans plans(vehicles.size());auto available=beds;
         std::map<Group,std::deque<int>> waiting;
         for(int p=0;p<int(patients.size());++p){auto& q=patients[p];if(q.state==State::Waiting||q.state==State::Reserved)waiting[{q.site,q.triage,q.injury}].push_back(p);}
@@ -381,19 +387,23 @@ struct Engine {
         while(!ready.empty()&&!waiting.empty()){
             auto [t,i,pos]=ready.top();ready.pop();
             double best=-1,arrival=inf,out=0,in=0;int hospital=-1;std::vector<int> batch;
+            ++decision;
             // One candidate per site/hospital; identical patients are ranked
             // by group rather than enumerating combinations.
             for(int site=0;site<int(sites.size());++site){
-                auto low=waiting.lower_bound({site,0,-inf});if(low==waiting.end()||std::get<0>(low->first)!=site)continue;
+                spend();auto low=waiting.lower_bound({site,0,-inf});if(low==waiting.end()||std::get<0>(low->first)!=site)continue;
                 const auto& outward=route(pos,sites[site]);if(!outward)continue;
-                for(int h=0;h<int(hospitals.size());++h){int free=std::min(capacity,available[h]);if(shutdowns[h]||free<=0)continue;
+                for(int h=0;h<int(hospitals.size());++h){spend();int free=std::min(capacity,available[h]);if(shutdowns[h]||free<=0)continue;
                     const auto& inward=route(sites[site],hospitals[h]);if(!inward)continue;
                     double at=t+std::max(dt(*outward),1e-6)+std::max(dt(*inward),1e-6);if(at>horizon+1e-9)continue;
                     std::vector<std::pair<double,Group>> rank;
-                    for(auto it=low;it!=waiting.end()&&std::get<0>(it->first)==site;++it){auto[s,z,injury]=it->first;rank.emplace_back(-survival(curve,z,at-injury),it->first);}
-                    std::sort(rank.begin(),rank.end());std::vector<int> ids;double score=0;
-                    for(auto& [p,g]:rank){auto& q=waiting.at(g);for(int id:q){if(int(ids.size())>=free)break;ids.push_back(id);score-=p;}if(int(ids.size())>=free)break;}
-                    if(!ids.empty()&&std::tuple{-score,at,ids,h}<std::tuple{-best,arrival,batch,hospital}){best=score;arrival=at;batch=std::move(ids);hospital=h;out=dt(*outward);in=dt(*inward);}
+                    for(auto it=low;it!=waiting.end()&&std::get<0>(it->first)==site;++it){spend();auto[s,z,injury]=it->first;double p=survival(curve,z,at-injury);double later=trial?survival(curve,z,at-injury+std::max(1.,at-t)):p;rank.emplace_back(-policy::rolloutPatient(trial,z,p,later),it->first);}
+                    std::sort(rank.begin(),rank.end());std::vector<int> ids;double score=0,loss=0;int urgent=0;
+                    for(auto& [rankValue,g]:rank){auto& q=waiting.at(g);auto [_,z,injury]=g;double p=survival(curve,z,at-injury);
+                        double later=trial?survival(curve,z,at-injury+std::max(1.,at-t)):p;
+                        for(int id:q){if(int(ids.size())>=free)break;spend();ids.push_back(id);score+=p;loss+=p-later;urgent+=z==0;}if(int(ids.size())>=free)break;}
+                    double merit=policy::rolloutTrip(trial,score,loss,urgent,int(ids.size()),at-t,i,site,h,decision);
+                    if(!ids.empty()&&std::tuple{-merit,at,ids,h}<std::tuple{-best,arrival,batch,hospital}){best=merit;arrival=at;batch=std::move(ids);hospital=h;out=dt(*outward);in=dt(*inward);}
                 }
             }
             if(hospital<0)continue;
@@ -401,7 +411,81 @@ struct Engine {
             available[hospital]-=int(batch.size());plans[i].push_back({std::move(batch),hospital,out,in});ready.emplace(arrival,i,hospitals[hospital]);
         }return plans;
     }
+    void installPlan(){
+        fallback=false;
+        for(auto&v:vehicles)if(availableForPlan(v)){
+            if(v.hospital>=0)beds[v.hospital]+=int(v.patients.size());v.hospital=-1;
+            if(!v.patients.empty()&&patients[v.patients.front()].state!=State::Onboard){for(int p:v.patients)patients[p].state=State::Waiting;v.patients.clear();}
+            ++v.token;v.path.clear();v.phase=v.patients.empty()?Phase::Idle:Phase::Stranded;
+        }
+        for(int i=0;i<int(vehicles.size());++i)if(availableForPlan(vehicles[i]))start(i);
+    }
+    // Refine the best constructive schedule using deterministic trip swaps.
+    // Whole batches (including hospital assignment) move together, keeping
+    // patients unique and preserving bed usage. Only legal full routes that
+    // fit the remaining horizon may replace the current schedule.
+    std::optional<double> scoreItinerary(int i,const std::deque<Action>& trips,policy::RolloutWork& work){
+        Point pos=vehicles[i].position;double at=time,score=0;
+        for(auto& a:trips){
+            work.spend(1+a.patients.size());
+            if(a.in<0){if(trips.size()!=1||a.out>=0)return {};break;}
+            if(a.out>=0){Point site=sites[patients[a.patients.front()].site];auto& r=route(pos,site);if(!r)return {};at+=std::max(dt(*r),1e-6);pos=site;}
+            const auto& r=route(pos,hospitals[a.hospital]);if(!r)return {};at+=std::max(dt(*r),1e-6);pos=hospitals[a.hospital];
+            if(at>horizon+1e-9)return {};
+            for(int p:a.patients)score+=survival(curve,patients[p].triage,at-patients[p].injury);
+        }
+        return score;
+    }
+    int refineRollout(Plans& plans,policy::RolloutWork& work,bool& limited){
+        std::vector<std::pair<int,size_t>> movable;std::vector<double> scores(plans.size());
+        int accepted=0;
+        try{
+            for(int i=0;i<int(plans.size());++i){
+                if(plans[i].empty())continue;
+                auto score=scoreItinerary(i,plans[i],work);if(!score)return accepted;scores[i]=*score;
+                for(size_t j=0;j<plans[i].size();++j)if(plans[i][j].out>=0)movable.emplace_back(i,j);
+            }
+            if(movable.size()<2)return accepted;
+            size_t attempts=std::min<size_t>(512,8*movable.size());
+            for(size_t k=0;k<attempts;++k){
+                work.spend();auto [i,j]=movable[policy::rolloutHash(2*k)%movable.size()];auto [a,b]=movable[policy::rolloutHash(2*k+1)%movable.size()];
+                if(i==a&&j==b)continue;
+                // Work is charged before copying; interrupted refinement
+                // never mutates the incumbent schedule.
+                size_t copyCost=0;for(auto& t:plans[i])copyCost+=1+t.patients.size();
+                if(i!=a)for(auto& t:plans[a])copyCost+=1+t.patients.size();work.spend(copyCost);
+                auto x=plans[i];auto y=i==a?std::deque<Action>{}:plans[a];
+                if(i==a)std::swap(x[j],x[b]);else std::swap(x[j],y[b]);
+                auto left=scoreItinerary(i,x,work);if(!left)continue;
+                auto right=i==a?std::optional<double>{0}:scoreItinerary(a,y,work);if(!right)continue;
+                if(*left+*right>scores[i]+(i==a?0:scores[a])+1e-9){
+                    plans[i]=std::move(x);scores[i]=*left;if(i!=a){plans[a]=std::move(y);scores[a]=*right;}++accepted;
+                }
+            }
+        }catch(const policy::RolloutLimit&){limited=true;}
+        return accepted;
+    }
+    void replanRollout(){
+        dirty=false;++replans;
+        auto started=std::chrono::steady_clock::now();
+        auto best=continuousGreedyPlan();const auto baseline=evaluatePlan(best);auto quality=baseline;
+        policy::RolloutWork work(rolloutBudget);int completed=1,selected=0;bool limited=false;
+        for(int trial=1;trial<rolloutTrials;++trial){
+            try{
+                auto candidate=continuousGreedyPlan(trial,&work);
+                auto q=evaluatePlan(candidate);++completed;
+                if(q.first>quality.first||(q.first==quality.first&&q.second>quality.second+1e-9)){
+                    quality=q;selected=trial;best=std::move(candidate);
+                }
+            }catch(const policy::RolloutLimit&){limited=true;break;}
+        }
+        int swaps=0;if(!limited&&rolloutTrials>1){swaps=refineRollout(best,work,limited);quality=evaluatePlan(best);}
+        rolloutDiagnostics.emplace_back(Object{{"minute",num(time)},{"improving_swaps",num(swaps)},{"baseline_score",num(baseline.second)},{"projected_score",num(quality.second)},{"onboard_delivered",num(quality.first)},{"trials_completed",num(completed)},{"selected_trial",num(selected)},{"work",num(work.used)},{"budget_limited",Json(limited)},{"seconds",num(std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count())}});
+        plan=std::move(best);log.emplace_back("Adaptive Rollout replan at "+std::to_string(time)+": selected trial "+std::to_string(selected)+" of "+std::to_string(completed));
+        installPlan();
+    }
     void replan(){
+        if(rollout){replanRollout();return;}
         dirty=false;++replans;
         auto baseline=continuousGreedyPlan();auto baseQuality=evaluatePlan(baseline);
         Object diagnostic{{"minute",num(time)},{"greedy_projected_score",num(baseQuality.second)},{"greedy_onboard_delivered",num(baseQuality.first)}};
@@ -531,13 +615,7 @@ struct Engine {
             }else{diagnostic["selected_plan"]=Json("milp");plan=std::move(plans);}
         }catch(const std::exception&e){++fallbacks;diagnostic["error"]=Json(e.what());diagnostic["selected_plan"]=Json("continuous_greedy");plan=std::move(baseline);log.emplace_back("Advanced DCT fallback: "+std::string(e.what()));}
         solverDiagnostics.emplace_back(std::move(diagnostic));
-        fallback=false;log.emplace_back("Advanced DCT replan at "+std::to_string(time));
-        for(auto&v:vehicles)if(availableForPlan(v)){
-            if(v.hospital>=0)beds[v.hospital]+=int(v.patients.size());v.hospital=-1;
-            if(!v.patients.empty()&&patients[v.patients.front()].state!=State::Onboard){for(int p:v.patients)patients[p].state=State::Waiting;v.patients.clear();}
-            ++v.token;v.path.clear();v.phase=v.patients.empty()?Phase::Idle:Phase::Stranded;
-        }
-        for(int i=0;i<int(vehicles.size());++i)if(availableForPlan(vehicles[i]))start(i);
+        log.emplace_back("Advanced DCT replan at "+std::to_string(time));installPlan();
     }
     void dispatch(){if(communications){for(int i=0;i<int(vehicles.size());++i)if(vehicles[i].phase==Phase::Stranded&&!vehicles[i].patients.empty())delivery(i);return;}if(advanced){if(dirty)replan();if(!fallback){for(int i=0;i<int(vehicles.size());++i)if(vehicles[i].phase==Phase::Idle)start(i);return;}}greedy();}
     void advance(double t){for(auto&v:vehicles)if((v.phase==Phase::Pickup||v.phase==Phase::Delivery||v.phase==Phase::Rescue)&&!v.path.empty()){
@@ -696,19 +774,20 @@ struct Engine {
         output::put(result,"final",frame());output::put(result,"probabilities",output::take(std::move(probs)));
         output::put(result,"frames",output::take(std::move(snapshots)));output::put(result,"segments",output::take(std::move(roads)));
         output::put(result,"log",output::take(std::move(log)));
-        if(rl)result["rl"]=rl->info();if(advanced)output::put(result,"solver_diagnostics",output::take(std::move(solverDiagnostics)));
+        if(rl)result["rl"]=rl->info();if(rollout)output::put(result,"rollout_diagnostics",output::take(std::move(rolloutDiagnostics)));else if(advanced)output::put(result,"solver_diagnostics",output::take(std::move(solverDiagnostics)));
         return output::take(std::move(result));
     }
 };
 }
 Json runDynamic(const Json& s){
-    auto policy=string(required(s,"policy"));if(policy!="Greedy Survival"&&policy!="Advanced DCT"&&policy!="Immediate-first"&&policy!="Reinforcement Learning"&&policy!="All")throw std::runtime_error("Unknown dynamic policy");
+    auto policy=string(required(s,"policy"));if(policy!="Greedy Survival"&&policy!="Advanced DCT"&&policy!="Immediate-first"&&policy!="Reinforcement Learning"&&policy!=dts::policy::RolloutName&&policy!="All")throw std::runtime_error("Unknown dynamic policy");
     const bool frames=policy!="All"&&!(s.contains("summary_only")&&required(s,"summary_only").is<bool>()&&required(s,"summary_only").get<bool>());
     Object results;
     if(policy=="All"||policy=="Greedy Survival"){Engine e(s,false);output::put(results,"Greedy Survival",e.result(frames));}
     if(policy=="All"||policy=="Advanced DCT"){Engine e(s,true);output::put(results,"Advanced DCT",e.result(frames));}
     if(policy=="All"||policy=="Immediate-first"){Engine e(s,false,true);output::put(results,"Immediate-first",e.result(frames));}
     if(policy=="All"||policy=="Reinforcement Learning"){Engine e(s,false,false,true);output::put(results,"Reinforcement Learning",e.result(frames));}
+    if(policy=="All"||policy==dts::policy::RolloutName){Engine e(s,false,false,false,true);output::put(results,dts::policy::RolloutName,e.result(frames));}
     return output::take(std::move(results));
 }
 }

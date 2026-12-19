@@ -27,7 +27,7 @@ void routeTest(){
 }
 void batchTest(){
     auto p=base();
-    for(auto name:{"Greedy Survival","Immediate-first","Earliest Arrival","Batch MILP","Advanced DCT (Lookahead)","Reinforcement Learning"}){
+    for(auto name:{"Greedy Survival","Immediate-first","Earliest Arrival","Batch MILP","Advanced DCT (Lookahead)","Reinforcement Learning","Adaptive Rollout"}){
         p.get<Object>()["policy"]=Json(name);auto r=runResearch(p);auto& m=metrics(r);
         check(val(m,"arrived")==6&&val(m,"treated")==6,"Hospital beds not reused");
         check(val(m,"trips")==2,"Batch capacity did not reduce trip count");
@@ -108,7 +108,7 @@ void extendedIncidents(){
             }
         }
     };
-    for(bool mode:{false,true})for(const char* policy:mode?std::array<const char*,4>{"Greedy Survival","Immediate-first","Earliest Arrival","Batch MILP"}:std::array<const char*,4>{"Greedy Survival","Immediate-first","Advanced DCT","Reinforcement Learning"}){
+    for(bool mode:{false,true})for(const char* policy:mode?std::array<const char*,5>{"Greedy Survival","Immediate-first","Earliest Arrival","Batch MILP","Adaptive Rollout"}:std::array<const char*,5>{"Greedy Survival","Immediate-first","Advanced DCT","Reinforcement Learning","Adaptive Rollout"}){
         auto p=initial;auto& o=p.get<Object>();
         o["events"]=parse(R"([{"kind":"failure","id":1,"time":2.5,"duration":20},{"kind":"reinforce","id":1,"time":3,"ambulances":1},{"kind":"transfer","id":1,"rescue_id":2,"time":3.1,"duration":1}])");
         auto rescue=run(p,mode,policy);auto& final=required(rescue,"final");
@@ -182,6 +182,23 @@ void newPoliciesAndForecast(){
     auto dir=runResearch(directed);auto patient=array(required(dir,"patients"))[0];check(std::abs(val(patient,"arrival")-(1+1+std::sqrt(2.))*60/35)<1e-5,"Research ignored directed road geometry");
 }
 
+void rolloutTest(){
+    auto p=parse(R"({"map":{"scale":0.1,"roads":[[[0,0],[10,0],[30,0]]]},"horizon":12,"curve":2,"ambulance_capacity":3,"ccps":[{"position":[10,0],"immediate":7,"delayed":2},{"position":[30,0],"immediate":0,"delayed":3}],"hospitals":[{"position":[0,0],"ambulances":1,"capacity":12}],"research":{"hospital_resources":false,"speed_kmh":35,"loading_minutes":0,"unloading_minutes":0},"policy":"Greedy Survival"})");
+    auto g=runResearch(p);p.get<Object>()["policy"]=Json("Adaptive Rollout");auto r=runResearch(p);auto& m=metrics(r);
+    check(val(m,"score")>val(metrics(g),"score")&&val(m,"arrived")==9,"Research Rollout failed tradeoff");
+    check(val(m,"solves")==0&&val(m,"rollout_rounds")>0,"Rollout did not use solver-free planning");
+    for(auto& d:array(required(r,"rollout_diagnostics")))if(required(d,"projected_score").is<double>())check(val(d,"projected_score")+1e-9>=val(d,"baseline_score"),"Rollout worsened nominal seed");
+    auto repeat=runResearch(p);check(required(repeat,"probabilities")==required(r,"probabilities"),"Rollout reproducibility failed");
+    auto spec=Json(Object{{"project",p},{"experiment",parse(R"({"repetitions":2,"workers":2,"policies":["Greedy Survival","Adaptive Rollout"]})")}});
+    auto batch=runExperiments(spec);check(val(batch,"count")==4&&val(batch,"failed")==0,"Rollout unavailable in Research experiments");
+    // Both hard admission capacities and reusable resources remain enforced
+    // by the existing DES engine, including during disruptions.
+    auto q=base();q.get<Object>()["policy"]=Json("Adaptive Rollout");q.get<Object>()["events"]=parse(R"([{"kind":"failure","time":1,"id":1,"duration":2},{"kind":"discover","time":5,"id":1,"injury":4,"immediate":1,"delayed":0}])");
+    auto disruption=runResearch(q);check(val(metrics(disruption),"arrived")==7&&val(metrics(disruption),"treated")==7,"Rollout lost patients after incidents");
+    cfg(q)["rollout_work_budget"]=n(1000);cfg(q)["rollout_trials"]=n(48);auto bounded=runResearch(q);
+    bool limited=false;for(auto& d:array(required(bounded,"rollout_diagnostics")))limited|=required(d,"budget_limited").get<bool>();
+    check(limited,"Research rollout work budget never activated");
+}
 void researchTools(){
     auto p=base();cfg(p)["speed_cv"]=n(.2);auto spec=experiment(p);
     auto r=runExperiments(spec);check(val(r,"count")==12&&val(r,"failed")==0&&array(required(r,"summary")).size()==4,"Experiment sweep mismatch");
@@ -224,4 +241,4 @@ void researchTools(){
 
 }
 }
-int main(){try{routeTest();batchTest();incidentTest();disturbances();stochasticPatientTest();extendedIncidents();newPoliciesAndForecast();researchTools();std::cout<<"Research batches, queues, all extended incidents, stochastic runs, experiments, placement and GPS validation passed.\n";}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{routeTest();batchTest();incidentTest();disturbances();stochasticPatientTest();extendedIncidents();newPoliciesAndForecast();rolloutTest();researchTools();std::cout<<"Research batches, queues, all extended incidents, stochastic runs, experiments, placement and GPS validation passed.\n";}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

@@ -27,10 +27,10 @@ std::vector<int> sweep(const Json& spec,const char* key,int fallback,int min,int
 }
 std::vector<std::string> selectedPolicies(const Json& spec,const std::string& mode){
     bool legacy=mode!="research",stat=mode=="legacy_static";
-    if(!spec.contains("policies"))return stat?std::vector<std::string>(Methods.begin(),Methods.end()):legacy?std::vector<std::string>{"Greedy Survival","Advanced DCT","Immediate-first","Reinforcement Learning"}:std::vector<std::string>{"Greedy Survival","Immediate-first","Batch MILP"};
+    if(!spec.contains("policies"))return stat?std::vector<std::string>(Methods.begin(),Methods.end()):legacy?std::vector<std::string>{"Greedy Survival","Advanced DCT","Immediate-first","Reinforcement Learning","Adaptive Rollout"}:std::vector<std::string>{"Greedy Survival","Immediate-first","Batch MILP","Adaptive Rollout"};
     std::vector<std::string> out;
     for(auto& p:array(required(spec,"policies"))){auto name=string(p);
-        if(stat?std::find(Methods.begin(),Methods.end(),name)==Methods.end():legacy?(name!="Greedy Survival"&&name!="Advanced DCT"&&name!="Immediate-first"&&name!="Reinforcement Learning"):!validPolicy(name))throw std::runtime_error("Policy unavailable in selected experiment mode");
+        if(stat?std::find(Methods.begin(),Methods.end(),name)==Methods.end():legacy?(name!="Greedy Survival"&&name!="Advanced DCT"&&name!="Immediate-first"&&name!="Reinforcement Learning"&&name!="Adaptive Rollout"):!validPolicy(name))throw std::runtime_error("Policy unavailable in selected experiment mode");
         if(std::find(out.begin(),out.end(),name)==out.end())out.push_back(name);}
     if(out.empty())throw std::runtime_error("Select at least one policy");
     return out;
@@ -56,6 +56,7 @@ Json legacyMetrics(Json& task,const std::string& policy,bool staticMode=false){
         const auto& row=required(r,policy);const auto& f=required(row,"final");
         double score=required(f,"score").get<double>();Object metrics{{"score",num(score)},{"arrived",required(f,"admitted")},{"treated",required(f,"admitted")},{"total",required(f,"total")},{"fallbacks",required(f,"fallbacks")},{"quality_fallbacks",required(f,"quality_fallbacks")},{"solves",required(f,"replans")},{"trips",required(f,"completed_trips")},{"transfers",required(f,"transfers")},{"deteriorations",required(f,"deteriorations")}};
         if(row.contains("solver_diagnostics")){double secs=0,vars=0;int timeouts=0;for(auto& d:array(required(row,"solver_diagnostics"))){if(d.contains("solver_seconds"))secs+=required(d,"solver_seconds").get<double>();if(d.contains("variables"))vars=std::max(vars,required(d,"variables").get<double>());timeouts+=d.contains("status")&&string(required(d,"status"))=="time_limit";}metrics["solver_seconds"]=num(secs);metrics["peak_milp_variables"]=num(vars);metrics["solver_timeouts"]=num(timeouts);}
+        if(row.contains("rollout_diagnostics")){double seconds=0,trials=0,limited=0;for(auto& d:array(required(row,"rollout_diagnostics"))){seconds+=required(d,"seconds").get<double>();trials+=required(d,"trials_completed").get<double>();limited+=required(d,"budget_limited").get<bool>();}metrics["rollout_seconds"]=num(seconds);metrics["rollout_trials"]=num(trials);metrics["rollout_budget_limits"]=num(limited);}
         if(row.contains("rl")){const auto& rl=required(row,"rl");for(auto key:{"training_episodes","training_decisions","learned_states","unseen_state_dispatches"})metrics[key]=required(rl,key);}
         return Json(std::move(metrics));
     }
