@@ -58,7 +58,12 @@ Json runScenario(const Json& scenario) {
         std::accumulate(inputs.beds.begin(),inputs.beds.end(),0)==0 ||
         std::none_of(inputs.demand.begin(),inputs.demand.end(),[](auto d){return d[0]||d[1];}))
         throw std::runtime_error("Enter at least one casualty, one ambulance, and one hospital bed.");
-    auto matrix=roadRoutes(roads,scale,hospitals,sites);
+    auto dirs=roadDirections(map,roads.size());RoadNetwork network(roads,{},dirs);
+    auto matrix=network.routes(scale,hospitals,sites);
+    bool directed=!paper&&std::any_of(dirs.begin(),dirs.end(),[](int v){return v!=0;});
+    if(directed){auto outgoing=network.routes(scale,sites,hospitals);inputs.outboundTravel.assign(hospitals.size(),std::vector<int>(sites.size()));
+        for(size_t s=0;s<sites.size();++s)for(size_t h=0;h<hospitals.size();++h)if(outgoing[s][h])inputs.outboundTravel[h][s]=minutes(outgoing[s][h]->km);}
+
     static const std::array<Point,7> paperHospitals{{{950,740},{1251,523},{904,496},{909,527},{889,510},{918,596},{914,340}}};
     static const std::array<std::array<Point,2>,2> paperSites{{{{{830,515},{865,652}}},{{{32,584},{1601,140}}}}};
     static const int times[2][7][2]={{{7,5},{11,12},{5,6},{5,6},{4,5},{5,4},{8,9}},{{18,25},{21,23},{15,21},{15,22},{15,21},{16,22},{16,17}}};
@@ -78,7 +83,8 @@ Json runScenario(const Json& scenario) {
         for (const auto& route : matrix[h]) {
             const auto leg=route?minutes(route->km):0;
             travel.push_back(leg);
-            if (leg && leg<=inputs.horizon && inputs.fleet[h]) reachable=true;
+            int outbound=inputs.outbound(h,travel.size()-1);
+            if (outbound && outbound<=inputs.horizon && inputs.fleet[h]) reachable=true;
             if (!route) { row.emplace_back(); ++inaccessible; continue; }
             Array points;
             for (const auto pos : route->points) points.push_back(encode(pos));

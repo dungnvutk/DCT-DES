@@ -54,7 +54,8 @@ Json legacyMetrics(Json& task,const std::string& policy,bool staticMode=false){
         // Original dynamic comparison: omit playback frames for experiments.
         const auto r=runDynamic(task);
         const auto& row=required(r,policy);const auto& f=required(row,"final");
-        double score=required(f,"score").get<double>();Object metrics{{"score",num(score)},{"arrived",required(f,"admitted")},{"treated",required(f,"admitted")},{"total",required(f,"total")},{"fallbacks",required(f,"fallbacks")},{"solves",required(f,"replans")},{"trips",required(f,"completed_trips")},{"transfers",required(f,"transfers")},{"deteriorations",required(f,"deteriorations")}};
+        double score=required(f,"score").get<double>();Object metrics{{"score",num(score)},{"arrived",required(f,"admitted")},{"treated",required(f,"admitted")},{"total",required(f,"total")},{"fallbacks",required(f,"fallbacks")},{"quality_fallbacks",required(f,"quality_fallbacks")},{"solves",required(f,"replans")},{"trips",required(f,"completed_trips")},{"transfers",required(f,"transfers")},{"deteriorations",required(f,"deteriorations")}};
+        if(row.contains("solver_diagnostics")){double secs=0,vars=0;int timeouts=0;for(auto& d:array(required(row,"solver_diagnostics"))){if(d.contains("solver_seconds"))secs+=required(d,"solver_seconds").get<double>();if(d.contains("variables"))vars=std::max(vars,required(d,"variables").get<double>());timeouts+=d.contains("status")&&string(required(d,"status"))=="time_limit";}metrics["solver_seconds"]=num(secs);metrics["peak_milp_variables"]=num(vars);metrics["solver_timeouts"]=num(timeouts);}
         if(row.contains("rl")){const auto& rl=required(row,"rl");for(auto key:{"training_episodes","training_decisions","learned_states","unseen_state_dispatches"})metrics[key]=required(rl,key);}
         return Json(std::move(metrics));
     }
@@ -118,7 +119,7 @@ Json runExperimentsControlled(const Json& request,const std::function<void(int,i
             try{if(!workerProject)workerProject.emplace(project);auto& p=*workerProject;auto& o=p.get<Object>();if(j.fleet>=0)o["hospitals"]=required(project,"hospitals");setFleet(p,j.fleet);o["ambulance_capacity"]=num(j.cap);o["curve"]=num(j.curve);o["policy"]=Json(j.policy);o["playback"]=Json(false);o["details"]=Json(false);o["series_step"]=num(seriesStep);
                 auto cfg=settings(project).get<Object>();cfg["seed"]=num(j.seed);output::put(o,"research",output::take(std::move(cfg)));
                 if(legacy)output::put(row,"metrics",legacyMetrics(p,j.policy,mode=="legacy_static"));
-                else {auto r=runResearch(p);row["metrics"].swap(r.get<Object>().at("metrics"));row["trajectory"].swap(r.get<Object>().at("trajectory"));}
+                else {auto r=runResearch(p);row["metrics"].swap(r.get<Object>().at("metrics"));row["trajectory"].swap(r.get<Object>().at("trajectory"));if(r.contains("rl")){auto& m=row["metrics"].get<Object>();for(auto key:{"training_episodes","training_decisions","learned_states","unseen_state_dispatches"})m[key]=required(required(r,"rl"),key);}}
                 row["error"]=Json();
             }catch(const std::exception& e){row["error"]=Json(std::string(e.what()));}
             auto out=output::take(std::move(row));rows[i].swap(out);int done=++completed;if(progress)progress(done,int(count));
@@ -143,7 +144,7 @@ Json runExperimentsControlled(const Json& request,const std::function<void(int,i
         summary.emplace_back(Object{{"fleet",fleet<0?Json():num(fleet)},{"capacity",num(cap)},{"curve",num(curve)},{"policy",Json(policy)},{"failures",num(g.failures)},{"metrics",Json(std::move(ms))},{"trajectory",Json(std::move(trajectory))}});}
     rows.erase(std::remove_if(rows.begin(),rows.end(),[](const Json& r){return !r.is<Object>();}),rows.end());
     Object out{{"count",num(count)},{"completed",num(rows.size())},{"cancelled",Json(rows.size()!=count)},{"mode",Json(mode)},{"failed",num(failed)},{"baseline_policy",Json(policies.front())},
-        {"interval",Json("Approximate normal 95% interval for the mean; paired score differences use common replication seeds. Stochastic travel draws are policy-dependent.")}};
+        {"interval",Json("Approximate normal 95% interval for the mean; paired score differences use common replication seeds. Vehicle-operation random streams are indexed by seed, vehicle and operation count; different routes/action counts still limit exact pairing.")}};
     output::put(out,"summary",output::take(std::move(summary)));output::put(out,"runs",output::take(std::move(rows)));
     return output::take(std::move(out));
 }
@@ -176,6 +177,13 @@ Json validateGps(const Json& request){
     const auto& traces=array(required(request,"traces"));if(traces.empty()||traces.size()>1000)throw std::runtime_error("Supply 1–1000 trace groups");
     const auto& mapData=required(project,"map");bool geographic=flag(request,"geographic",false);
     int holdoutEvery=whole(request,"holdout_every",5,2,1000);
+    bool preserve=flag(request,"preserve_road_speeds",false);
+    // An optional group (e.g. vehicle or mission) must stay entirely on one
+    // side of the split, avoiding leakage among correlated traces.
+    std::map<std::string,bool> split;for(auto& trace:traces){
+        std::string key=str(trace,"group",string(required(trace,"id")).c_str());
+        if(!split.contains(key)){bool test=(split.size()+1)%holdoutEvery==0;split.emplace(key,test);}
+    }
     double centerLon=0,centerLat=0,lonScale=0,latScale=0;
     if(geographic){auto& pr=obj(required(mapData,"projection"));centerLon=number(required(pr,"center_lon"),-180,180);centerLat=number(required(pr,"center_lat"),-90,90);lonScale=number(required(pr,"km_per_lon_degree"),1e-9,112);latScale=number(required(pr,"km_per_lat_degree"),1,112);}
     auto convert=[&](const Json& j){
@@ -185,7 +193,7 @@ Json validateGps(const Json& request){
         if(p[0]<0||p[0]>Width||p[1]<0||p[1]>Height)throw std::runtime_error("GPS point outside loaded map");
         return p;
     };
-    Array rows,errors;std::vector<GpsTrace> validTraces;std::set<std::string> ids;size_t sampleCount=0,geometryWork=0;double routeSum=0,timeSum=0;
+    Array rows,errors;std::vector<GpsTrace> validTraces;std::set<std::string> ids;size_t sampleCount=0,geometryWork=0;double routeSum=0,timeSum=0,predictedSum=0;
     for(size_t i=0;i<traces.size();++i){auto& t=traces[i];auto id=string(required(t,"id"));if(!ids.emplace(id).second)throw std::runtime_error("Duplicate trace ID");
         try{
             auto& samples=array(required(t,"samples"));sampleCount+=samples.size();if(sampleCount>200000)throw std::runtime_error("GPS sample limit reached");
@@ -198,17 +206,35 @@ Json validateGps(const Json& request){
             const size_t work=pts.size()*(route->points.size()-1);
             if(work>50000000||geometryWork>50000000-work)throw std::runtime_error("GPS geometry work limit; downsample traces");
             geometryWork+=work;
-            bool holdout=(i+1)%holdoutEvery==0;if(!holdout){routeSum+=route->km;timeSum+=observed;}
+            std::string group=str(t,"group",id.c_str());bool holdout=split.at(group);if(!holdout){routeSum+=route->km;timeSum+=observed;predictedSum+=route->travelMinutes;}
             double offset=0;for(auto& p:pts)offset+=routeOffset(p.second,*route,map.scale);offset/=pts.size();
             validTraces.push_back({std::move(pts),*route});double posError=positionalRmse(validTraces.back(),map.scale);
-            rows.emplace_back(Object{{"id",Json(id)},{"holdout",Json(holdout)},{"observed_km",num(observedKm)},{"routed_km",num(route->km)},{"observed_minutes",num(observed)},{"predicted_minutes",num(route->travelMinutes)},{"error_minutes",num(route->travelMinutes-observed)},{"observed_speed_kmh",num(observedKm*60/observed)},{"position_rmse_km",num(posError)},{"mean_cross_track_km",num(offset)}});
+            rows.emplace_back(Object{{"id",Json(id)},{"group",Json(group)},{"holdout",Json(holdout)},{"observed_km",num(observedKm)},{"routed_km",num(route->km)},{"observed_minutes",num(observed)},{"predicted_minutes",num(route->travelMinutes)},{"error_minutes",num(route->travelMinutes-observed)},{"observed_speed_kmh",num(observedKm*60/observed)},{"position_rmse_km",num(posError)},{"mean_cross_track_km",num(offset)}});
         }catch(const std::exception& e){errors.emplace_back(Object{{"id",Json(id)},{"error",Json(std::string(e.what()))}});}
     }
     if(rows.empty()||timeSum<=0)throw std::runtime_error("No valid calibration traces");
-    double calibrated=routeSum*60/timeSum;Array calibratedRows=rows;
-    for(size_t i=0;i<calibratedRows.size();++i){auto& row=calibratedRows[i];auto& o=row.get<Object>();o["predicted_minutes"]=num(metric(row,"routed_km")*60/calibrated);o["error_minutes"]=num(metric(row,"predicted_minutes")-metric(row,"observed_minutes"));o["position_rmse_km"]=num(positionalRmse(validTraces[i],map.scale,calibrated));}
-    return Json(Object{{"calibrated_speed_kmh",num(calibrated)},{"original_speed_kmh",num(map.baseSpeed)},{"rows",Json(rows)},{"calibrated_rows",Json(calibratedRows)},{"errors",Json(std::move(errors))},
+    double calibrated=preserve?map.baseSpeed*predictedSum/timeSum:routeSum*60/timeSum;
+    Object overrides;auto& cfg=settings(project);
+    if(preserve&&cfg.contains("road_speeds"))for(auto& [key,value]:required(cfg,"road_speeds").get<Object>())overrides[key]=num(value.get<double>()*predictedSum/timeSum);
+    bool applicable=calibrated>=1&&calibrated<=200;for(auto& [k,v]:overrides)applicable=applicable&&v.get<double>()>=1&&v.get<double>()<=200;
+    Array calibratedRows=rows;Stats factors;double factor=timeSum/predictedSum;
+    if(applicable){
+        auto changed=project;auto config=settings(changed).get<Object>();config["speed_kmh"]=num(calibrated);config["road_speeds"]=Json(overrides);changed.get<Object>()["research"]=Json(std::move(config));
+        RoadMap calibratedMap(changed);
+        for(size_t i=0;i<calibratedRows.size();++i){auto& row=calibratedRows[i];auto& o=row.get<Object>();auto& original=validTraces[i];
+            const auto& route=calibratedMap.route(original.points.front().second,original.points.back().second);
+            if(!route||route->travelMinutes<=0)throw std::runtime_error("Calibrated route is unreachable");
+            const size_t work=original.points.size()*(route->points.size()-1);if(work>50000000||geometryWork>100000000-work)throw std::runtime_error("Calibrated GPS geometry work limit; downsample traces");geometryWork+=work;
+            GpsTrace revised{original.points,*route};double off=0;for(auto& q:revised.points)off+=routeOffset(q.second,revised.route,map.scale);
+            o["routed_km"]=num(route->km);o["predicted_minutes"]=num(route->travelMinutes);o["error_minutes"]=num(route->travelMinutes-metric(row,"observed_minutes"));o["position_rmse_km"]=num(positionalRmse(revised,map.scale));o["mean_cross_track_km"]=num(off/revised.points.size());
+            if(!flag(row,"holdout",false))factors.add(metric(row,"observed_minutes")/route->travelMinutes);
+        }
+    }else for(size_t i=0;i<calibratedRows.size();++i){auto& row=calibratedRows[i];auto& o=row.get<Object>();double predicted=preserve?metric(row,"predicted_minutes")*factor:metric(row,"routed_km")*60/calibrated;
+        o["predicted_minutes"]=num(predicted);o["error_minutes"]=num(predicted-metric(row,"observed_minutes"));o["position_rmse_km"]=num(preserve?positionalRmse(validTraces[i],map.scale):positionalRmse(validTraces[i],map.scale,calibrated));if(!flag(row,"holdout",false))factors.add(metric(row,"observed_minutes")/predicted);
+    }
+    Json speedCv;if(factors.n>1&&factors.mean>0)speedCv=num(std::clamp(std::sqrt(std::max(0.,factors.m2/(factors.n-1)))/factors.mean,0.,1.));
+    return Json(Object{{"calibrated_speed_kmh",num(calibrated)},{"calibrated_speed_cv",speedCv},{"original_speed_kmh",num(map.baseSpeed)},{"preserve_road_speeds",Json(preserve)},{"calibrated_road_speeds",Json(overrides)},{"can_apply",Json(applicable)},{"rows",Json(rows)},{"calibrated_rows",Json(calibratedRows)},{"errors",Json(std::move(errors))},
         {"training",gpsStats(rows,false)},{"holdout",gpsStats(rows,true)},{"calibrated_training",gpsStats(calibratedRows,false)},{"calibrated_holdout",gpsStats(calibratedRows,true)},
-        {"note",Json("Endpoint routing with time-aligned position RMSE and cross-track error; not full GPS map matching. Calibration uses training trips only and a single effective speed on the original route geometry; errors may include operational dwell time.")}});
+        {"note",Json(std::string("Endpoint routing, not full GPS map matching. Calibration uses training groups only; optional group IDs keep related trips together. CV estimates training trip-time variability only (bounded to 1), including possible dwell time. No operational validation is implied. ")+(applicable?"Calibrated settings were rerouted.":"Calibrated speeds are out of range; displayed estimates are approximate and cannot be applied."))}});
 }
 }

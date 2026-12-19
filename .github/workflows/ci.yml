@@ -1,0 +1,41 @@
+name: C++ regression tests
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build-and-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            triplet: x64-linux
+          - os: windows-latest
+            triplet: x64-windows
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install native dependencies
+        shell: pwsh
+        run: |
+          if (-not $env:VCPKG_INSTALLATION_ROOT) { throw "vcpkg is required on runner" }
+          $vcpkg = Join-Path $env:VCPKG_INSTALLATION_ROOT 'vcpkg'
+          if ($IsWindows) { $vcpkg += '.exe' }
+          & $vcpkg install "highs:${{ matrix.triplet }}" "expat:${{ matrix.triplet }}"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Configure and build
+        shell: pwsh
+        run: |
+          $toolchain = Join-Path $env:VCPKG_INSTALLATION_ROOT 'scripts/buildsystems/vcpkg.cmake'
+          cmake -S . -B build "-DCMAKE_TOOLCHAIN_FILE=$toolchain" "-DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }}" -DCMAKE_BUILD_TYPE=Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build --config Release --parallel 2
+          exit $LASTEXITCODE
+      - name: Native regression and published benchmark verification
+        run: ctest --test-dir build --build-config Release --output-on-failure
+      - name: JavaScript syntax check
+        run: node --check web/app.js
