@@ -49,6 +49,14 @@ void routeTests() {
     check(weightedSplit[1][2]&&std::abs(weightedSplit[1][2]->travelMinutes-(.25*60/20+.5*60/40))<1e-12,"Multi-edge overlay lost segment speeds");
     auto noSplits=weighted.routes(.01,{{0,0}},{{100,100}});
     check(noSplits[0][0]&&std::abs(noSplits[0][0]->travelMinutes-4.5)<1e-12,"Query-local overlay leaked into base graph");
+    const RoadNetwork oneWay({{{0,0},{100,0}}},{20},{1});
+    auto forward=oneWay.routes(.01,{{80,0}},{{20,0}});
+    auto reverse=oneWay.routes(.01,{{20,0}},{{80,0}});
+    check(forward[0][0]&&std::abs(forward[0][0]->travelMinutes-1.8)<1e-10&&!reverse[0][0],"Directed marker overlay allowed reverse traversal");
+    const RoadNetwork opposite({{{0,0},{100,0}},{{100,0},{0,0}}},{20,20},{1,1});
+    check(opposite.routes(.01,{{20,0}},{{80,0}})[0][0].has_value(),"Opposite one-way lanes did not combine");
+    auto imported=importOsmXml(R"(<osm><node id="1" lat="36" lon="-121"/><node id="2" lat="36.01" lon="-121"/><way id="5"><nd ref="1"/><nd ref="2"/><tag k="highway" v="primary"/><tag k="oneway" v="-1"/></way></osm>)");
+    check(array(required(imported,"road_directions"))[0].get<double>()==-1,"OSM reverse direction metadata dropped");
     const auto empty=roadRoutes({},0.01,{{55,0}},{{45,0}});
     check(!empty[0][0],"An empty network produced a route");
 }
@@ -71,6 +79,13 @@ void scenarioTest() {
             Json(Object{{"position",array(roads[0]).back()},{"ambulances",Json(1.0)},{"capacity",Json(3.0)}})
         })}
     });
+    auto directional=parse(R"({"map":{"scale":0.1,"roads":[[[0,0],[10,0]],[[10,0],[10,10],[0,0]]],"road_directions":[1,1]},"horizon":10,"curve":2,"ccps":[{"position":[10,0],"immediate":1,"delayed":0}],"hospitals":[{"position":[0,0],"ambulances":1,"capacity":1}],"method":"All"})");
+    auto dr=runScenario(directional);
+    check(required(dr,"errors").get<Object>().empty(),"Directed static dispatch failed");
+    for(const auto& [method,row]:required(dr,"results").get<Object>()){
+        auto& trips=array(required(row,"trips"));check(trips.size()==1,"Directed static dispatch missed patient");
+        check(array(trips[0])[4].get<double>()==2&&array(trips[0])[5].get<double>()==7,"Static inbound and outbound travel not separated");
+    }
     const auto result=runScenario(parse(task.serialize()));
     check(required(result,"unreachable").get<double>()==1,"Unreachable pair was not reported");
     check(required(result,"errors").get<Object>().empty(),"A method failed");

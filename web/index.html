@@ -63,10 +63,10 @@
   </main>
   <dialog id="researchDialog" class="research-dialog">
     <div class="map-heading"><h2>Research simulation</h2><button id="closeResearch">Close</button></div>
-    <p class="note">Extended event simulation with hospital queues and stochastic settings. Research Batch MILP is a current-dispatch batch matching optimizer, distinct from Advanced DCT in Dynamic.</p>
+    <p class="note">Extended event simulation with hospital queues and stochastic settings. Batch MILP optimizes current dispatches; Advanced DCT (Lookahead) uses bounded multi-trip itineraries; RL learns which feasible dispatch rule to apply.</p>
     <form id="researchForm">
     <div class="research-grid">
-      <label>Policy<select id="researchPolicy"><option>Greedy Survival</option><option>Immediate-first</option><option>Earliest Arrival</option><option>Batch MILP</option></select></label>
+      <label>Policy<select id="researchPolicy"><option>Greedy Survival</option><option>Immediate-first</option><option>Earliest Arrival</option><option>Batch MILP</option><option>Advanced DCT (Lookahead)</option><option>Reinforcement Learning</option></select></label>
       <label>Random seed<input id="rSeed" type="number" min="0" max="2147483647" step="1" value="1" required></label>
       <label>Ambulance capacity<input id="rCapacity" type="number" min="1" max="1000" step="1" value="1" required></label>
       <label>Base speed (km/h)<input id="rSpeed" type="number" min="1" max="200" step="any" value="35" required></label>
@@ -86,6 +86,16 @@
       <label>Immediate / discovery<input id="rImmediate" type="number" min="0" max="1000" step="1" value="1" required></label>
       <label>Delayed / discovery<input id="rDelayed" type="number" min="0" max="1000" step="1" value="1" required></label>
     </div>
+    <details><summary>Optimization and learning settings</summary><div class="research-grid">
+      <label>Solver time limit (s)<input id="rSolverLimit" type="number" min=".001" max="120" step="any" value="2" required></label>
+      <label>Relative MILP gap (0–1)<input id="rSolverGap" type="number" min="0" max="1" step="any" value=".01" required></label>
+      <label>Lookahead window (min)<input id="rLookahead" type="number" min="1" max="1440" step="1" value="60" required></label>
+      <label>Maximum trips per itinerary<input id="rLookaheadTrips" type="number" min="1" max="12" step="1" value="4" required></label>
+      <label>First choices per ambulance<input id="rLookaheadChoices" type="number" min="1" max="16" step="1" value="4" required></label>
+      <label>RL training episodes<input id="rRlEpisodes" type="number" min="1" max="200" step="1" value="30" required></label>
+      <label>RL training seed<input id="rRlSeed" type="number" min="0" max="2147483647" step="1" value="0" required></label>
+      </div><label class="inline-check"><input id="rLatent" type="checkbox">Oracle experiment: dispatch sees sampled patient frailty and lifetime</label>
+      <p class="note">Lookahead and RL use the same Research event engine. Both are approximations, not the original paper formulation. Oracle mode is for sensitivity analysis only.</p></details>
     <details open><summary>Hospital resources</summary>
       <label class="inline-check"><input id="rResources" type="checkbox" checked>Simulate treatment queues, recovery and reusable beds (score at treatment initiation)</label>
       <div class="research-grid">
@@ -132,7 +142,7 @@
       <div id="rPlaybackPanel"><svg id="researchMap" viewBox="0 0 1715 810" aria-label="Research playback map"></svg>
         <div class="toolbar"><button id="rPlay">Play</button><label class="wide-label">Minute <span id="rMinute">0</span><input id="rTimeline" type="range" min="0" max="240" value="0"></label></div><p id="rFrameInfo"></p></div>
       <div class="toolbar"><button id="rExport">Export full JSON</button><button id="rPatientCsv">Export patient CSV</button><button id="rTripCsv">Export trip CSV</button></div>
-      <div id="rCdf"></div><details><summary>Incident and dispatch event log</summary><pre id="rIncidentLog"></pre></details>
+      <div id="rCdf"></div><details id="rSolverPanel" hidden><summary>Solver diagnostics</summary><button type="button" id="rSolverCsv">Export diagnostics CSV</button><div class="scroll"><table id="rSolverTable"><thead><tr><th>Minute</th><th>Status</th><th>Variables</th><th>Constraints</th><th>Seconds</th><th>Gap</th><th>Seed objective</th><th>Incumbent</th><th>Bound</th><th>Selected plan</th></tr></thead><tbody></tbody></table></div></details><details><summary>Incident and dispatch event log</summary><pre id="rIncidentLog"></pre></details>
       <details open><summary>Patient tracking</summary><div class="toolbar"><label>Filter patient ID or status<input id="rFilter" placeholder="e.g. 4 or Onboard"></label><button id="rPrevious">Previous</button><button id="rNext">Next</button><span id="rPage"></span></div><div class="scroll"><table id="rPatientTable"><thead><tr><th>ID</th><th>CCP</th><th>Priority</th><th>Model</th><th>State</th><th>Ambulance / Hospital</th><th>Pickup</th><th>Arrival</th><th>Treatment</th><th>Survival</th></tr></thead><tbody></tbody></table></div><pre id="rPatientHistory"></pre></details>
       <details><summary>Ambulance tracking</summary><div class="scroll"><table id="rVehicleTable"><thead><tr><th>ID</th><th>Trips</th><th>Distance (km)</th><th>Empty (km)</th><th>Utilization</th></tr></thead><tbody></tbody></table></div><pre id="rVehicleTrips"></pre></details>
     </section>
@@ -161,7 +171,7 @@
     <form id="placementForm"><div class="research-grid">
       <label>Facility type<select id="pKind"><option value="hospitals">Hospital</option><option value="ccps">Casualty collection point</option></select></label>
       <label>Facility ID<select id="pId"></select></label>
-      <label>Policy<select id="pPolicy"><option>Greedy Survival</option><option>Immediate-first</option><option>Earliest Arrival</option><option>Batch MILP</option></select></label>
+      <label>Policy<select id="pPolicy"><option>Greedy Survival</option><option>Immediate-first</option><option>Earliest Arrival</option><option>Batch MILP</option><option>Advanced DCT (Lookahead)</option><option>Reinforcement Learning</option></select></label>
     </div><label>Candidate map coordinates, one x,y pair per line<textarea rows="5" id="pCandidates" required></textarea></label>
     <div class="toolbar"><button type="button" id="pSample">Sample nearby road vertices</button><button class="primary" id="pRun" type="submit">Evaluate candidates</button><button id="pApply" type="button" disabled>Apply best location</button></div></form>
     <p id="pStatus" role="status"></p><div class="scroll"><table id="pTable"><thead><tr><th>Position</th><th>Expected survivors</th><th>Arrived</th><th>Status</th></tr></thead><tbody></tbody></table></div>
@@ -170,10 +180,10 @@
     <div class="map-heading"><h2>GPS travel-time calibration</h2><button id="closeGps">Close</button></div>
     <form id="gpsForm"><div class="research-grid">
       <label>CSV coordinate mode<select id="gMode"><option value="projected">Projected x / y</option><option value="geo">GPS longitude / latitude</option></select></label>
-      <label>Every Nth trace held out<input id="gHoldout" type="number" min="2" max="1000" value="5" required></label>
+      <label>Every Nth group held out<input id="gHoldout" type="number" min="2" max="1000" value="5" required></label>
       <label>CSV file<input id="gFile" type="file" accept=".csv,text/csv" required></label></div>
-      <p class="note">Columns: trip_id,minute,x,y or trip_id,minute,longitude,latitude. ISO timestamp column also accepted. GPS coordinates require a newly imported GeoJSON / OSM map with projection metadata.</p>
-      <div class="toolbar"><button class="primary" id="gRun" type="submit">Validate &amp; calibrate</button><button type="button" id="gApply" disabled>Apply calibrated base speed</button><button type="button" id="gCsv" disabled>Export validation CSV</button></div></form>
+      <p class="note">Columns: trip_id,minute,x,y or trip_id,minute,longitude,latitude. Optional group_id keeps correlated trips together (e.g. ambulance or mission). ISO timestamp column also accepted. GPS coordinates require a newly imported GeoJSON / OSM map with projection metadata.</p>
+      <label class="inline-check"><input id="gPreserve" type="checkbox" checked>Preserve relative road-class speeds</label><label class="inline-check"><input id="gApplyCv" type="checkbox">Also apply estimated trip-time CV</label><div class="toolbar"><button class="primary" id="gRun" type="submit">Validate &amp; calibrate</button><button type="button" id="gApply" disabled>Apply calibrated base speed</button><button type="button" id="gCsv" disabled>Export validation CSV</button></div></form>
     <p id="gStatus" role="status"></p><div class="research-metrics" id="gMetrics"></div><div class="scroll"><table id="gTable"><thead><tr><th>Trip</th><th>Set</th><th>Observed km</th><th>Routed km</th><th>Observed min</th><th>Predicted min</th><th>Calibrated min</th><th>Calibrated error</th><th>Position RMSE km (before / after)</th><th>Cross-track km</th></tr></thead><tbody></tbody></table></div>
   </dialog>
   <dialog id="patientDialog" class="patient-dialog">
@@ -203,6 +213,15 @@
     </div>
     <label>Minute <span id="dynamicMinute">0</span><input id="timeline" type="range" min="0" max="240" value="0"></label>
     <p id="dynamicStatus" role="status"></p>
+    <details><summary>Advanced DCT solver settings</summary><form id="dctSettings" class="toolbar">
+      <label>Time limit (s)<input id="dctLimit" type="number" min=".001" max="120" step="any" value="5" required></label>
+      <label>Relative gap (0–1)<input id="dctGap" type="number" min="0" max="1" step="any" value=".01" required></label>
+      <label>Planning step (min)<input id="dctStep" type="number" min=".25" max="10" step="any" value="1" required></label>
+      <label>Planning window (min)<input id="dctWindow" type="number" min="1" max="1440" step="1" value="240" required></label>
+      <label>MILP variable budget<input id="dctBudget" type="number" min="1000" max="1000000" step="1" value="100000" required></label>
+      <label class="inline-check"><input id="dctAdaptive" type="checkbox" checked>Adaptive planning step</label>
+      <button type="submit">Apply settings</button>
+    </form><p class="note">MILP planning uses a conservative time lattice; actual trips use continuous travel times. A feasible continuous greedy plan is retained if the optimized plan predicts worse results.</p></details>
     <form id="incidentForm" class="toolbar incident-controls">
 <label>Incident<select id="incidentKind"><option value="failure">Ambulance breakdown</option><option value="close">Road closure</option><option value="discover">Discover patients</option><option value="shutdown">Hospital shutdown</option><option value="slow">Partial road obstruction</option><option value="reinforce">Ambulance reinforcement</option><option value="deteriorate">Patient deterioration</option><option value="transfer">Emergency patient transfer</option><option value="new_ccp">Establish new CCP</option><option value="communication">Communication failure</option><option value="fuel">Fuel shortage / refueling</option></select></label>
 <label data-inc-field="time"><span>Start minute</span><input id="incidentTime" type="number" min="0" step="any" value="10" required></label>
@@ -220,6 +239,7 @@
     <p class="note" id="incidentHint"></p>
     <p class="note">Click the map to select a road or new CCP position. Incidents use absolute minutes.</p>
     <pre id="dynamicLog"></pre><div id="dynamicCdf"></div>
+    <details id="dctSolverPanel" hidden><summary>Advanced DCT solver diagnostics</summary><button id="dctSolverCsv">Export diagnostics CSV</button><div class="scroll"><table id="dctSolverTable"><thead><tr><th>Minute</th><th>Status</th><th>Variables</th><th>Constraints</th><th>Seconds</th><th>Gap</th><th>Seed objective</th><th>Incumbent</th><th>Bound</th><th>Greedy projected</th><th>MILP projected</th><th>Selected plan</th></tr></thead><tbody></tbody></table></div></details>
   </dialog>
   <dialog id="locationDialog"><form id="locationForm">
     <h2 id="locationTitle"></h2>

@@ -27,14 +27,14 @@ void routeTest(){
 }
 void batchTest(){
     auto p=base();
-    for(auto name:{"Greedy Survival","Immediate-first","Earliest Arrival","Batch MILP"}){
+    for(auto name:{"Greedy Survival","Immediate-first","Earliest Arrival","Batch MILP","Advanced DCT (Lookahead)","Reinforcement Learning"}){
         p.get<Object>()["policy"]=Json(name);auto r=runResearch(p);auto& m=metrics(r);
         check(val(m,"arrived")==6&&val(m,"treated")==6,"Hospital beds not reused");
         check(val(m,"trips")==2,"Batch capacity did not reduce trip count");
         check(array(required(r,"frames")).size()==61,"Missing playback");
         for(auto& trip:array(required(r,"trips")))check(array(required(trip,"patients")).size()==3,"Incorrect batch size");
         for(auto& patient:array(required(r,"patients")))check(val(patient,"treatment")>=val(patient,"arrival"),"Treatment precedes arrival");
-        if(std::string(name)=="Batch MILP")check(val(m,"solves")>0&&val(m,"fallbacks")==0,"Batch MILP did not solve");
+        if(std::string(name)=="Batch MILP"||std::string(name)=="Advanced DCT (Lookahead)")check(val(m,"solves")>0&&val(m,"fallbacks")==0,"Batch MILP did not solve");
     }
     cfg(p)["hospital_resources"]=Json(false);p.get<Object>()["policy"]=Json("Greedy Survival");
     auto fixed=runResearch(p);check(val(metrics(fixed),"arrived")==2,"Fixed capacity overbooked");
@@ -161,6 +161,27 @@ void extendedIncidents(){
     }
     bool rejected=false;try{run(resource,false,"Greedy Survival");}catch(...){rejected=true;}check(rejected,"Dynamic accepted resource shortage");
 }
+void newPoliciesAndForecast(){
+    auto p=base();auto& o=p.get<Object>();auto& c=cfg(p);
+    o["policy"]=Json("Reinforcement Learning");c["rl_training_episodes"]=n(4);c["rl_seed"]=n(83);
+    auto first=runResearch(p),second=runResearch(p);
+    auto& rl=required(first,"rl");check(val(rl,"training_episodes")==4&&val(rl,"learned_states")>0,"Research RL did not learn");
+    check(required(first,"probabilities")==required(second,"probabilities")&&rl==required(second,"rl"),"Research RL not deterministic");
+    o["events"]=parse(R"([{"kind":"discover","time":20,"id":1,"injury":20,"immediate":1,"delayed":0}])");
+    auto incident=runResearch(p);check(val(required(incident,"rl"),"training_decisions")==val(rl,"training_decisions"),"Research training used future incidents");
+    o["policy"]=Json("Advanced DCT (Lookahead)");c["solver_time_limit_seconds"]=n(.001);
+    auto opt=runResearch(p);check(val(metrics(opt),"arrived")==7&&array(required(opt,"solver_diagnostics")).size()>0,"Lookahead short-time solution lost feasible demand");
+    // On the original patient model, changing hidden frailty must not
+    // affect nominal dispatch when the oracle is disabled.
+    o["policy"]=Json("Greedy Survival");o["events"]=Json(Array{});c["patient_model"]=Json("stochastic");c["seed"]=n(11);
+    auto hiddenA=runResearch(p);c["seed"]=n(12);auto hiddenB=runResearch(p);
+    check(required(hiddenA,"trips")==required(hiddenB,"trips"),"Dispatch observed unmeasured patient frailty");
+    check(required(hiddenA,"probabilities")!=required(hiddenB,"probabilities"),"Realized frailty did not vary across seeds");
+    // A directed loop has a longer return leg than its outbound leg.
+    auto directed=parse(R"({"map":{"scale":0.1,"roads":[[[0,0],[10,0]],[[10,0],[10,10],[0,0]]],"road_directions":[1,1]},"horizon":10,"curve":2,"ccps":[{"position":[10,0],"immediate":1,"delayed":0}],"hospitals":[{"position":[0,0],"ambulances":1,"capacity":1}],"research":{"speed_kmh":35,"hospital_resources":false,"loading_minutes":0,"unloading_minutes":0},"policy":"Greedy Survival"})");
+    auto dir=runResearch(directed);auto patient=array(required(dir,"patients"))[0];check(std::abs(val(patient,"arrival")-(1+1+std::sqrt(2.))*60/35)<1e-5,"Research ignored directed road geometry");
+}
+
 void researchTools(){
     auto p=base();cfg(p)["speed_cv"]=n(.2);auto spec=experiment(p);
     auto r=runExperiments(spec);check(val(r,"count")==12&&val(r,"failed")==0&&array(required(r,"summary")).size()==4,"Experiment sweep mismatch");
@@ -196,6 +217,11 @@ void researchTools(){
     check(std::abs(val(gps,"calibrated_speed_kmh")-30)<1e-9&&val(required(gps,"holdout"),"n")==1,"Calibration leaked holdout data");
     check(std::abs(val(required(gps,"calibrated_holdout"),"mae")-2)<1e-9,"Holdout error wrong");
     check(val(array(required(gps,"rows"))[0],"mean_cross_track_km")==0,"On-route GPS points have nonzero cross-track error");
+    Array grouped;for(int i=0;i<6;++i){std::string group=i<2?"A":i<4?"B":"C";grouped.emplace_back(Object{{"id",Json(std::to_string(i))},{"group",Json(group)},{"samples",Json(Array{Json(Object{{"minute",n(0)},{"position",Json(Array{n(0),n(0)})}}),Json(Object{{"minute",n(i>=2&&i<4?4:2)},{"position",Json(Array{n(10),n(0)})}})})}});}
+    auto groupGps=validateGps(Json(Object{{"project",p},{"traces",Json(grouped)},{"holdout_every",n(2)},{"preserve_road_speeds",Json(true)}}));
+    check(val(required(groupGps,"holdout"),"n")==2&&std::abs(val(groupGps,"calibrated_speed_kmh")-30)<1e-9,"Grouped GPS split leaked holdout or calibration failed");
+    check(val(groupGps,"calibrated_speed_cv")==0&&required(groupGps,"can_apply").get<bool>(),"Training-only variability calibration wrong");
+
 }
 }
-int main(){try{routeTest();batchTest();incidentTest();disturbances();stochasticPatientTest();extendedIncidents();researchTools();std::cout<<"Research batches, queues, all extended incidents, stochastic runs, experiments, placement and GPS validation passed.\n";}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{routeTest();batchTest();incidentTest();disturbances();stochasticPatientTest();extendedIncidents();newPoliciesAndForecast();researchTools();std::cout<<"Research batches, queues, all extended incidents, stochastic runs, experiments, placement and GPS validation passed.\n";}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

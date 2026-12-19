@@ -29,7 +29,7 @@ enum class Mode{Static,Dynamic,Research};
 void benchmark(const char* name,const Json& input,Mode mode){
     using Clock=std::chrono::steady_clock;
     std::vector<double> samples;
-    double score=0;
+    double score=0,variables=0,solverSeconds=0;int timeouts=0,qualityFallbacks=0;
     for(int i=0;i<5;++i){
         auto start=Clock::now();
         auto output=mode==Mode::Dynamic?runDynamic(input):mode==Mode::Research?runResearch(input):runScenario(input);
@@ -37,12 +37,21 @@ void benchmark(const char* name,const Json& input,Mode mode){
         const auto bytes=output.serialize();
         samples.push_back(std::chrono::duration<double>(Clock::now()-start).count());
         if(bytes.empty())throw std::runtime_error("Empty benchmark output");
-        if(mode==Mode::Dynamic)score=required(required(required(output,string(required(input,"policy"))),"final"),"score").get<double>();
+        if(mode==Mode::Dynamic){
+            auto& row=required(output,string(required(input,"policy")));auto& final=required(row,"final");score=required(final,"score").get<double>();
+            qualityFallbacks=int(required(final,"quality_fallbacks").get<double>());
+            if(row.contains("solver_diagnostics")){solverSeconds=0;timeouts=0;for(auto& diag:array(required(row,"solver_diagnostics"))){
+                if(diag.contains("variables"))variables=std::max(variables,required(diag,"variables").get<double>());
+                if(diag.contains("solver_seconds"))solverSeconds+=required(diag,"solver_seconds").get<double>();
+                timeouts+=diag.contains("status")&&string(required(diag,"status"))=="time_limit";}}
+        }
         else if(mode==Mode::Research)score=required(required(output,"final"),"score").get<double>();
         else score=required(required(required(output,"results"),string(required(input,"method"))),"score").get<double>();
     }
     std::sort(samples.begin(),samples.end());
-    std::cout<<name<<": "<<std::fixed<<std::setprecision(4)<<samples[2]<<" s median; expected survivors "<<score<<'\n';
+    std::cout<<name<<": "<<std::fixed<<std::setprecision(4)<<samples[2]<<" s median; expected survivors "<<score;
+    if(variables>0)std::cout<<"; peak MILP variables "<<variables<<"; solver seconds "<<solverSeconds<<"; timeouts "<<timeouts<<"; quality safeguards "<<qualityFallbacks;
+    std::cout<<'\n';
 }
 }
 int main(){
@@ -51,6 +60,8 @@ int main(){
         benchmark("Dynamic Immediate-first (42x42 grid)",grid(42,"Immediate-first","DCT",180,24),Mode::Dynamic);
         benchmark("Static RL (15x15 grid)",grid(15,"Greedy Survival","Reinforcement Learning",180,100),Mode::Static);
         benchmark("Static routing and greedy (85x85 grid)",grid(85,"Greedy Survival","Greedy Survival",240,24),Mode::Static);
+        for(int count:{12,24,48}){auto task=grid(42,"Advanced DCT","DCT",180,count);task.get<Object>()["summary_only"]=Json(true);task.get<Object>()["dct_time_limit_seconds"]=num(.25);
+            std::string label="Advanced DCT scaling ("+std::to_string(count*6)+" patients, 15 ambulances)";benchmark(label.c_str(),task,Mode::Dynamic);}
         auto disruption=grid(85,"Greedy Survival","DCT",180,24,true,3,3);
         disruption.get<Object>()["summary_only"]=Json(true);
         disruption.get<Object>()["events"]=parse(R"([{"kind":"slow","time":3,"id":1,"duration":20,"speed_factor":0.4},{"kind":"close","time":11,"id":6,"duration":20},{"kind":"fuel","time":8,"id":1,"duration":15},{"kind":"shutdown","time":15,"id":1,"duration":10},{"kind":"reinforce","time":18,"id":2,"ambulances":2},{"kind":"communication","time":25,"duration":8}])");

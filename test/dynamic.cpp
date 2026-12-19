@@ -134,6 +134,40 @@ int main(){
     check(required(di,"seed").get<double>()==42&&required(di,"requested_episodes").get<double>()==7,"RL settings ignored");
     check(required(di,"learned_states").get<double>()==0&&required(di,"unseen_state_dispatches").get<double>()==1,"Unseen-state fallback missing");
     check(required(required(dr,"final"),"admitted").get<double>()==2,"RL failed to transport discovered casualties");
+    // The original review found a sub-minute lattice discrepancy: physical
+    // execution must not round 2.1-minute legs to 3 minutes each.
+    auto precise=parse(R"({"map":{"scale":0.1225,"roads":[[[0,0],[10,0]]]},"horizon":5,"curve":2,"ccps":[{"position":[10,0],"immediate":1,"delayed":0}],"hospitals":[{"position":[0,0],"ambulances":1,"capacity":1}],"policy":"All"})");
+    auto precision=runDynamic(precise);
+    for(auto& [name,row]:precision.get<Object>())check(required(required(row,"final"),"admitted").get<double>()==1,"Time lattice excluded a continuously feasible trip");
+    check(std::abs(score(required(precision,"Advanced DCT"))-score(required(precision,"Greedy Survival")))<1e-10,"Advanced DCT executed rounded travel");
+    check(required(required(required(precision,"Advanced DCT"),"final"),"quality_fallbacks").get<double>()==1,"Continuously feasible greedy safeguard not recorded");
+    // The more attractive delayed patient is unreachable by the observation
+    // horizon; every policy must prefer the feasible short trip.
+    auto deadline=parse(R"({"map":{"scale":0.1,"roads":[[[0,0],[10,0],[30,0]]]},"horizon":5,"curve":2,"ccps":[{"position":[10,0],"immediate":1,"delayed":0},{"position":[30,0],"immediate":0,"delayed":1}],"hospitals":[{"position":[0,0],"ambulances":1,"capacity":2}],"policy":"All"})");
+    auto deadlineResults=runDynamic(deadline);
+    for(auto& [name,row]:deadlineResults.get<Object>())check(required(required(row,"final"),"admitted").get<double>()==1,"Policy dispatched a trip past the horizon");
+    // Force a very short solve budget. A validated warm start or the
+    // independently evaluated continuous greedy plan must remain available.
+    auto timeout=deadline;auto& to=timeout.get<Object>();to["policy"]=Json("Advanced DCT");to["horizon"]=Json(30.);to["dct_time_limit_seconds"]=Json(.001);
+    auto shortSolve=runDynamic(timeout);const auto& advanced=required(shortSolve,"Advanced DCT");
+    check(required(required(advanced,"final"),"admitted").get<double>()==2,"Short solve discarded feasible transport plan");
+    const auto& diags=array(required(advanced,"solver_diagnostics"));
+    check(!diags.empty()&&required(diags[0],"warm_start_accepted").get<bool>()&&diags[0].contains("selected_plan"),"MILP warm start or diagnostics missing");
+    // Reproduce the medium-size time-limit failure from the review.
+    Array grid,sites,hospitals;auto xy=[](int x,int y){return Json(Array{Json(double(x)),Json(double(y))});};
+    for(int x=0;x<41;++x)for(int y=0;y<42;++y)grid.emplace_back(Array{xy(x*4,y*4),xy((x+1)*4,y*4)});
+    for(int x=0;x<42;++x)for(int y=0;y<41;++y)grid.emplace_back(Array{xy(x*4,y*4),xy(x*4,(y+1)*4)});
+    for(int i=0;i<6;++i)sites.emplace_back(Object{{"position",xy((39-i*2)*4,(39-i)*4)},{"immediate",Json(12.)},{"delayed",Json(12.)}});
+    for(int i=0;i<5;++i)hospitals.emplace_back(Object{{"position",xy(i*8,i*4)},{"ambulances",Json(3.)},{"capacity",Json(30.)}});
+    Json medium(Object{{"map",Json(Object{{"scale",Json(.02)},{"roads",Json(std::move(grid))}})},{"ccps",Json(std::move(sites))},{"hospitals",Json(std::move(hospitals))},{"horizon",Json(180.)},{"curve",Json(2.)},{"policy",Json("Advanced DCT")},{"summary_only",Json(true)},{"dct_time_limit_seconds",Json(.001)}});
+    auto guarded=runDynamic(medium);const auto& guardedRow=required(guarded,"Advanced DCT");
+    check(required(required(guardedRow,"final"),"admitted").get<double>()==144,"Medium MILP timeout lost feasible transports");
+    medium.get<Object>()["policy"]=Json("Greedy Survival");auto greedyMedium=runDynamic(medium);
+    check(score(guardedRow)+1e-8>=score(required(greedyMedium,"Greedy Survival")),"Guard accepted a worse nominal plan than greedy");
+    auto directed=parse(R"({"map":{"scale":0.1,"roads":[[[0,0],[10,0]],[[10,0],[10,10],[0,0]]],"road_directions":[1,1]},"horizon":10,"curve":2,"ccps":[{"position":[10,0],"immediate":1,"delayed":0}],"hospitals":[{"position":[0,0],"ambulances":1,"capacity":1}],"policy":"All"})");
+    auto directedRun=runDynamic(directed);
+    double arrival=(1+1+std::sqrt(2.))*60/35;
+    for(auto& [name,row]:directedRun.get<Object>())check(std::abs(score(row)-survival(2,0,arrival))<1e-8,"Dynamic ignored directed road geometry");
     std::cout<<"OSM XML, dynamic incidents, all four policies, playback, CDF probabilities, horizon, batches, capacity sweeps and RL learning passed.\n";
   }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

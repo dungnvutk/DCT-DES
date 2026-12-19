@@ -49,6 +49,8 @@ struct Inputs {
     std::vector<int> beds, fleet;
     int curve = DefaultCurve;
     int horizon = Horizon;
+    std::vector<std::vector<int>> outboundTravel; // empty for symmetric paper inputs
+    int outbound(int h,int s)const{return outboundTravel.empty()?travel[h][s]:outboundTravel[h][s];}
 };
 struct Trip {
     int ambulance, site, triage, hospital, pickup, arrival;
@@ -69,6 +71,8 @@ int integer(const Json& value, int min, int max);
 std::string string(const Json& value);
 Point point(const Json& value, double maxX, double maxY);
 Json importMap(const Json& geojson);
+// 0 = both directions, +1 = first to last, -1 = last to first.
+std::vector<int> roadDirections(const Json& map,size_t count);
 Json importOsmXml(const std::string& xml);
 Json runDynamic(const Json& scenario);
 // Build the immutable road topology once; reuse it for subsequent marker queries.
@@ -78,6 +82,7 @@ class RoadNetwork {
 public:
     explicit RoadNetwork(const std::vector<Line>& roads);
     RoadNetwork(const std::vector<Line>& roads,const std::vector<double>& speeds);
+    RoadNetwork(const std::vector<Line>& roads,const std::vector<double>& speeds,const std::vector<int>& directions);
     RouteMatrix routes(double scale, const std::vector<Point>& hospitals,
                        const std::vector<Point>& sites) const;
 };

@@ -35,7 +35,7 @@ void score(const Inputs& in, Result& result) {
     std::vector<int> available(hospital.size());
     for (const auto& t : result.trips) {
         const auto ambulance=t.ambulance-1;
-        const int outbound=in.travel[hospital.at(ambulance)][t.site], inbound=in.travel[t.hospital][t.site];
+        const int outbound=in.outbound(hospital.at(ambulance),t.site), inbound=in.travel[t.hospital][t.site];
         if (!outbound || !inbound || t.pickup!=available[ambulance]+outbound ||
             t.pickup>in.horizon || t.arrival!=t.pickup+inbound ||
             --demand[t.site][t.triage]<0 || --beds[t.hospital]<0)
@@ -80,7 +80,7 @@ std::vector<Trip> episode(const Inputs& in,const std::vector<int>& origins,const
         queue.pop();
         candidates.clear();
         for (int s=0;s<static_cast<int>(demand.size());++s) {
-            const int outbound=in.travel[origin][s], pickup=ready+outbound;
+            const int outbound=in.outbound(origin,s), pickup=ready+outbound;
             if (!outbound || pickup>in.horizon) continue;
             for (int t=0;t<2;++t) {
                 if (!demand[s][t]) continue;
@@ -210,7 +210,7 @@ Result optimize(const Inputs& in,bool immediateFirst) {
     for (int h=0;h<hospitals;++h) {
         if (!in.fleet[h]) continue;
         for (int s=0;s<sites;++s) {
-            const auto leg=in.travel[h][s];
+            const auto leg=in.outbound(h,s);
             if (!leg || leg>in.horizon) continue;
             reachable[s][leg]=true;
             model.add({Start,h,s,leg,0},in.fleet[h],0,{
@@ -223,10 +223,16 @@ Result optimize(const Inputs& in,bool immediateFirst) {
 
     for (int t=0;t<=in.horizon;++t) for (int s=0;s<sites;++s) if (reachable[s][t]) {
         for (int h=0;h<hospitals;++h) {
+            const int out=in.outbound(h,s);
             const int leg=in.travel[h][s];
-            if (!leg) continue;
+            if (!leg) {
+                if(out&&t>=out)model.add({Return,h,s,t,0},fleet,0,{
+                    {model.row(HospitalFlow,h,t-out,-inf,0),1},
+                    {model.row(SiteFlow,s,t,-inf,0),-1}
+                });continue;
+            }
             for (int next=0;next<sites;++next) {
-                const int onward=in.travel[h][next];
+                const int onward=in.outbound(h,next);
                 if (onward && t+leg+onward<=in.horizon) reachable[next][t+leg+onward]=true;
             }
             const int arrival=t+leg;
@@ -239,8 +245,8 @@ Result optimize(const Inputs& in,bool immediateFirst) {
                     {model.row(Capacity,h,0,-inf,in.beds[h]),1}
                 });
             }
-            if (t>=leg) model.add({Return,h,s,t,0},fleet,0,{
-                {model.row(HospitalFlow,h,t-leg,-inf,0),1},
+            if (out&&t>=out) model.add({Return,h,s,t,0},fleet,0,{
+                {model.row(HospitalFlow,h,t-out,-inf,0),1},
                 {model.row(SiteFlow,s,t,-inf,0),-1}
             });
         }
@@ -284,13 +290,13 @@ Result optimize(const Inputs& in,bool immediateFirst) {
         if (v.kind==Start) {
             for (int n=0;n<count;++n) sitesAt[{v.site,v.minute}].push_back(take(unused[v.hospital]));
         } else {
-            const int minute=v.kind==Return?v.minute-in.travel[v.hospital][v.site]:v.minute;
+            const int minute=v.kind==Return?v.minute-in.outbound(v.hospital,v.site):v.minute;
             events[minute].emplace_back(v,count);
         }
     }
     Result result;
     for (const auto& [minute,entries] : events) for (const auto& [v,count] : entries) {
-        const int arrival=minute+in.travel[v.hospital][v.site];
+        const int arrival=minute+(v.kind==Return?in.outbound(v.hospital,v.site):in.travel[v.hospital][v.site]);
         for (int n=0;n<count;++n) {
             if (v.kind==Return) sitesAt[{v.site,arrival}].push_back(take(hospitalsAt[{v.hospital,minute}]));
             else {

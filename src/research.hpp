@@ -15,14 +15,14 @@ inline bool flag(const Json& v,const char* key,bool def){if(!v.contains(key))ret
 inline std::string str(const Json& v,const char* key,const char* def){return v.contains(key)?string(required(v,key)):def;}
 inline Json nullable(double x){return x<0?Json():num(x);}
 inline const Json& settings(const Json& v){static const Json empty(Object{});return v.contains("research")?obj(required(v,"research")):empty;}
-inline bool validPolicy(const std::string& s){return s=="Greedy Survival"||s=="Immediate-first"||s=="Earliest Arrival"||s=="Batch MILP";}
-inline constexpr const char* policies[]={"Greedy Survival","Immediate-first","Earliest Arrival","Batch MILP"};
+inline bool validPolicy(const std::string& s){return s=="Greedy Survival"||s=="Immediate-first"||s=="Earliest Arrival"||s=="Batch MILP"||s=="Advanced DCT (Lookahead)"||s=="Reinforcement Learning";}
+inline constexpr const char* policies[]={"Greedy Survival","Immediate-first","Earliest Arrival","Batch MILP","Advanced DCT (Lookahead)","Reinforcement Learning"};
 
 struct RoadMap {
     double scale, baseSpeed;
     std::vector<Line> segments;
     std::vector<double> speeds;
-    std::vector<int> closed;
+    std::vector<int> closed,directions;
     incidents::Slowdowns slowdowns;
     std::optional<RoadNetwork> network;
     std::map<std::pair<Point,Point>,std::optional<Route>> cache;

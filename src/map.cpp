@@ -80,7 +80,7 @@ Point point(const Json& value, double x, double y) {
 }
 
 namespace {
-struct Shape { std::string kind, layer; std::vector<Line> paths; std::string roadType; };
+struct Shape { std::string kind, layer; std::vector<Line> paths; std::string roadType; int direction=0; };
 constexpr double Epsilon = 1e-7;
 
 double length(Point a, Point b) { return std::hypot(a[0]-b[0], a[1]-b[1]); }
@@ -125,24 +125,35 @@ Line geographicLine(const Json& value, std::size_t min) {
     return line;
 }
 
-void geometry(const Json& value, const std::string& layer, std::vector<Shape>& shapes, int depth = 0, const std::string& roadType = {}) {
+int directionFor(const Json& properties){
+    auto one=tag(properties,"oneway");
+    if(!properties.is<Object>())return 0;
+    auto& raw=properties.get("oneway");
+    if(raw.is<bool>())return raw.get<bool>()?1:0;
+    if(raw.is<double>()){double n=raw.get<double>();if(n==1||n==-1)return int(n);if(n==0)return 0;}
+    if(one=="yes"||one=="true"||one=="1")return 1;
+    if(one=="-1"||one=="reverse")return -1;
+    if(one=="no"||one=="false"||one=="0")return 0;
+    return tag(properties,"junction")=="roundabout"||tag(properties,"highway")=="motorway"?1:0;
+}
+void geometry(const Json& value, const std::string& layer, std::vector<Shape>& shapes, int depth = 0, const std::string& roadType = {}, int direction=0) {
     if (depth > 32) throw std::runtime_error("GeoJSON is nested too deeply.");
     const auto type = string(required(value, "type"));
     if (type == "FeatureCollection" || type == "GeometryCollection") {
         const auto field = type == "FeatureCollection" ? "features" : "geometries";
-        for (const auto& child : array(required(value, field))) geometry(child, layer, shapes, depth+1, roadType);
+        for (const auto& child : array(required(value, field))) geometry(child, layer, shapes, depth+1, roadType, direction);
     } else if (type == "Feature") {
         const auto& child = required(value, "geometry");
-        if (!child.is<picojson::null>()) geometry(child, layerFor(value.get("properties")), shapes, depth+1, tag(value.get("properties"),"highway"));
+        if (!child.is<picojson::null>()) geometry(child, layerFor(value.get("properties")), shapes, depth+1, tag(value.get("properties"),"highway"),directionFor(value.get("properties")));
     } else if (type.starts_with("Multi")) {
         const auto single = type.substr(5);
         if (single != "Point" && single != "LineString" && single != "Polygon")
             throw std::runtime_error("Unsupported geometry " + type);
         for (const auto& coordinates : array(required(value, "coordinates")))
-            geometry(Json(Object{{"type", Json(single)}, {"coordinates", coordinates}}), layer, shapes, depth+1, roadType);
+            geometry(Json(Object{{"type", Json(single)}, {"coordinates", coordinates}}), layer, shapes, depth+1, roadType, direction);
     } else {
         const auto& coords = required(value, "coordinates");
-        Shape shape{type, layer, {}, roadType};
+        Shape shape{type, layer, {}, roadType,direction};
         if (type == "Point") shape.paths.push_back({geographic(coords)});
         else if (type == "LineString") shape.paths.push_back(geographicLine(coords, 2));
         else if (type == "Polygon") {
@@ -159,22 +170,25 @@ void geometry(const Json& value, const std::string& layer, std::vector<Shape>& s
 
 Json pointJson(Point p) { return Json(Array{Json(p[0]), Json(p[1])}); }
 
-struct Edge { int a, b; double weight=1; };
+struct Edge { int a, b; double weight=1; int direction=0; };
 using Graph = std::vector<std::vector<std::pair<int, double>>>;
 
 struct Network {
     Line nodes;
     std::map<Point, int> index;
     std::vector<Edge> edges;
-    std::set<std::pair<int, int>> uniqueEdges;
+    std::map<std::pair<int,int>,size_t> uniqueEdges;
     int node(Point p) {
         const auto [at, added] = index.emplace(p, static_cast<int>(nodes.size()));
         if (added) nodes.push_back(p);
         return at->second;
     }
-    void edge(int a, int b,double weight) {
-        if (a > b) std::swap(a, b);
-        if (a != b && uniqueEdges.emplace(a, b).second) edges.push_back({a,b,weight});
+    void edge(int a, int b,double weight,int direction) {
+        if(a>b){std::swap(a,b);direction=-direction;}
+        if(a==b)return;
+        auto [it,added]=uniqueEdges.emplace(std::pair{a,b},edges.size());
+        if(added)edges.push_back({a,b,weight,direction});
+        else if(edges[it->second].direction!=direction)edges[it->second].direction=0;
     }
 };
 
@@ -187,7 +201,7 @@ Point interpolate(Point a, Point b, double t) {
     return {a[0]+t*(b[0]-a[0]), a[1]+t*(b[1]-a[1])};
 }
 
-Network buildNetwork(const std::vector<Line>& roads,const std::vector<double>& speeds) {
+Network buildNetwork(const std::vector<Line>& roads,const std::vector<double>& speeds,const std::vector<int>& directions) {
     Network network;
     std::set<Point> endpoints;
     for (const auto& line : roads) {
@@ -224,7 +238,7 @@ Network buildNetwork(const std::vector<Line>& roads,const std::vector<double>& s
             else {for(auto at=yFirst;at!=yLast;++at)inspect(*at);std::sort(matches.begin(),matches.end());}
             for(Point p:matches)stops.emplace_back(projection(p,a,b),network.node(p));
             std::sort(stops.begin(),stops.end());
-            for (std::size_t j=1;j<stops.size();++j) network.edge(stops[j-1].second,stops[j].second,weight);
+            for (std::size_t j=1;j<stops.size();++j) network.edge(stops[j-1].second,stops[j].second,weight,directions.empty()?0:directions[road]);
         }
     }
     return network;
@@ -243,7 +257,7 @@ Json importMap(const Json& geojson) {
     constexpr double kmPerDegree=111.195;
     const auto horizontal=kmPerDegree*std::cos((south+north)*std::numbers::pi/360.0);
     const auto scale=std::max({1e-6,(east-west)*horizontal/(Width-64),(north-south)*kmPerDegree/(Height-64)});
-    Array drawings, roads, untagged, roadTypes, untaggedTypes;
+    Array drawings, roads, untagged, roadTypes, untaggedTypes,dir,untaggedDir;
     for (const auto& shape : shapes) {
         Array paths;
         for (const auto& line : shape.paths) {
@@ -253,8 +267,8 @@ Json importMap(const Json& geojson) {
                 Height/2-(p[1]-(south+north)/2)*kmPerDegree/scale
             }));
             if (shape.kind == "LineString") {
-                if (shape.layer=="road"){roads.emplace_back(vertices);roadTypes.emplace_back(shape.roadType.empty()?"unknown":shape.roadType);}
-                if (shape.layer.empty()){untagged.emplace_back(vertices);untaggedTypes.emplace_back("unknown");}
+                if (shape.layer=="road"){roads.emplace_back(vertices);roadTypes.emplace_back(shape.roadType.empty()?"unknown":shape.roadType);dir.emplace_back(double(shape.direction));}
+                if (shape.layer.empty()){untagged.emplace_back(vertices);untaggedTypes.emplace_back("unknown");untaggedDir.emplace_back(double(shape.direction));}
             }
             paths.emplace_back(std::move(vertices));
         }
@@ -262,7 +276,16 @@ Json importMap(const Json& geojson) {
     }
     return Json(Object{{"scale",Json(scale)},{"roads",Json(roads.empty()?std::move(untagged):std::move(roads))},
                        {"drawings",Json(std::move(drawings))},{"road_types",Json(roadTypes.empty()?std::move(untaggedTypes):std::move(roadTypes))},
+                       {"road_directions",Json(dir.empty()?std::move(untaggedDir):std::move(dir))},
                        {"projection",Json(Object{{"center_lon",Json((west+east)/2)},{"center_lat",Json((south+north)/2)},{"km_per_lon_degree",Json(horizontal)},{"km_per_lat_degree",Json(kmPerDegree)}})}});
+}
+
+std::vector<int> roadDirections(const Json& map,size_t count){
+    std::vector<int> directions(count,0);
+    if(map.contains("road_directions")){
+        auto& a=array(required(map,"road_directions"));if(a.size()!=count)throw std::runtime_error("road_directions must match roads");
+        for(size_t i=0;i<count;++i)directions[i]=integer(a[i],-1,1);
+    }return directions;
 }
 
 // Immutable adjacency and a bounding-volume hierarchy are shared by all
@@ -318,15 +341,17 @@ struct RoadNetwork::Impl {
             nearest(a,p,best);nearest(b,p,best);
         }
     }
-    explicit Impl(const std::vector<Line>& roads,const std::vector<double>& speeds={}):weighted(!speeds.empty()){
+    explicit Impl(const std::vector<Line>& roads,const std::vector<double>& speeds={},const std::vector<int>& directions={}):weighted(!speeds.empty()){
         if(weighted&&(roads.size()!=speeds.size()||std::any_of(speeds.begin(),speeds.end(),[](double a){return !std::isfinite(a)||a<=0;})))throw std::runtime_error("Invalid road speeds");
-        auto network=buildNetwork(roads,speeds);
+        if(!directions.empty()&&(directions.size()!=roads.size()||std::any_of(directions.begin(),directions.end(),[](int v){return v< -1||v>1;})))throw std::runtime_error("Invalid road directions");
+        auto network=buildNetwork(roads,speeds,directions);
         nodes=std::move(network.nodes);edges=std::move(network.edges);
         graph.resize(nodes.size());slots.reserve(edges.size());
-        for(auto [a,b,weight]:edges){
+        for(auto [a,b,weight,direction]:edges){
             slots.push_back({graph[a].size(),graph[b].size()});
             double distance=length(nodes[a],nodes[b])*weight;
-            graph[a].emplace_back(b,distance);graph[b].emplace_back(a,distance);
+            // Search backwards from the destination, so the graph stores reversed arcs.
+            if(direction<=0)graph[a].emplace_back(b,distance);if(direction>=0)graph[b].emplace_back(a,distance);
         }
         spatialOrder.resize(edges.size());std::iota(spatialOrder.begin(),spatialOrder.end(),size_t(0));
         if(!edges.empty())buildCell(0,edges.size());
@@ -334,6 +359,7 @@ struct RoadNetwork::Impl {
 };
 RoadNetwork::RoadNetwork(const std::vector<Line>& roads):impl(std::make_shared<Impl>(roads)){}
 RoadNetwork::RoadNetwork(const std::vector<Line>& roads,const std::vector<double>& speeds):impl(std::make_shared<Impl>(roads,speeds)){}
+RoadNetwork::RoadNetwork(const std::vector<Line>& roads,const std::vector<double>& speeds,const std::vector<int>& directions):impl(std::make_shared<Impl>(roads,speeds,directions)){}
 RouteMatrix RoadNetwork::routes(double scale,const std::vector<Point>& hospitals,const std::vector<Point>& sites)const {
     const auto& nodes=impl->nodes;
     const auto& edges=impl->edges;
@@ -348,7 +374,7 @@ RouteMatrix RoadNetwork::routes(double scale,const std::vector<Point>& hospitals
         Impl::Snap snap;
         impl->nearest(0,p,snap);
         if (snap.distance*scale>AccessKm) { snapped[p]=-1; continue; }
-        const auto [a,b,weight]=edges[snap.edge];
+        const auto [a,b,weight,direction]=edges[snap.edge];
         const double fraction=snap.fraction;
         if (fraction==0 || fraction==1) snapped[p]=fraction==0?a:b;
         else {
@@ -376,17 +402,18 @@ RouteMatrix RoadNetwork::routes(double scale,const std::vector<Point>& hospitals
         return overlay[slot];
     };
     for(auto& [i,stops]:splits){
-        const auto [a,b,weight]=edges[i];
+        const auto [a,b,weight,direction]=edges[i];
         std::sort(stops.begin(),stops.end());
         int prev=a;
         for(auto [fraction,n]:stops){
+            modify(n);
             double d=length(location(prev),location(n))*weight;
-            if(prev==a)modify(a)[impl->slots[i][0]]={n,d};else modify(prev).emplace_back(n,d);
-            modify(n).emplace_back(prev,d);prev=n;
+            if(direction<=0){if(prev==a)modify(a)[impl->slots[i][0]]={n,d};else modify(prev).emplace_back(n,d);}
+            if(direction>=0)modify(n).emplace_back(prev,d);prev=n;
         }
         double d=length(location(prev),location(b))*weight;
-        modify(prev).emplace_back(b,d);
-        modify(b)[impl->slots[i][1]]={prev,d};
+        if(direction<=0)modify(prev).emplace_back(b,d);
+        if(direction>=0)modify(b)[impl->slots[i][1]]={prev,d};
     }
     auto neighbors=[&](int n)->const std::vector<std::pair<int,double>>&{
         if(!changed.empty()&&changed[n]>=0)return overlay[changed[n]];
